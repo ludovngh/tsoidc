@@ -166,10 +166,59 @@ browser session hands us a *verifiable token* rather than a header we'd have to 
 - **Traefik** uses `forwardAuth` to oauth2-proxy, then routes to tsoidc as an ordinary
   service.
 - **Gateway API's own ExternalAuth** (GEP-1494) is in the *experimental* channel and
-  shipping in implementations now (Cilium 1.20, Sept 2026; Istio in progress). Useful to
-  track, but note it is an *authorization* hop — it says allow/deny and may add headers. It
-  cannot be how tsoidc is wired in, because tsoidc has to carry the traffic: it is the
-  egress path onto the tailnet. **tsoidc is always a backend, never a filter.**
+  shipping in implementations now (Cilium 1.20, Sept 2026; Istio in progress). It is an
+  *authorization* hop — it calls an auth service and then forwards the request to the
+  route's backend — so it is not how tsoidc itself is wired in: tsoidc carries the traffic
+  onto the tailnet. **tsoidc is always a backend, never a filter.** But the filter and the
+  backend compose, which is the interesting part (below).
+
+### ExternalAuth + oauth2-proxy + tsoidc
+
+This composes, and it is the Gateway-API-native version of the pattern:
+
+```text
+   browser ──► HTTPRoute /app
+                 │ filter: ExternalAuth ──► oauth2-proxy /oauth2/auth
+                 │                            200 + Authorization: Bearer <id_token>
+                 │ allowedResponseHeaders: [Authorization]
+                 ▼
+               backendRef: tsoidc ──► verify → map → node ──► tailnet service
+```
+
+The load-bearing detail is `allowedResponseHeaders`: GEP-1494 says it "specifies what
+headers from the authorization response will be copied into the request to the backend".
+Pair it with oauth2-proxy's `--set-authorization-header=true`, which puts
+`Authorization: Bearer <id_token>` on the `/oauth2/auth` response, and tsoidc receives a
+**verifiable token** rather than a header it would have to trust. No `trustedHeaders`
+mode, no new code, and the identity is still checked against the issuer's JWKS at the last
+hop.
+
+Four things that will bite, in the order they will bite:
+
+1. **The unauthenticated path.** `/oauth2/auth` answers **401, not a 302 to Okta** — it is
+   built for `auth_request`-style callers. Something has to turn that 401 into a redirect
+   to `/oauth2/start?rd=…`. nginx does it with `error_page`, Traefik with an `errors`
+   middleware; **Gateway API has no standard equivalent**, and GEP-1494 does not specify
+   whether the auth service's response is returned to the client verbatim. So the redirect
+   half is implementation-dependent today even though the token half is portable.
+2. **The callback route.** `/oauth2/*` needs its own HTTPRoute to oauth2-proxy on the same
+   hostname, **without** the ExternalAuth filter, or the login flow authenticates itself in
+   a loop.
+3. **Token freshness.** The session cookie and the ID token expire on different clocks.
+   Once the ID token is past `exp`, tsoidc correctly 401s a user whose cookie is still
+   valid. Set `--cookie-refresh` below the ID token's lifetime.
+4. **Audience.** The ID token's `aud` is oauth2-proxy's Okta client ID, so that value —
+   not tsoidc's own name — goes in `issuers[].audiences`.
+
+**The wiring that avoids all four:** run oauth2-proxy as an ordinary reverse proxy in front
+of tsoidc (`--upstream=http://tsoidc:8080 --pass-authorization-header=true`) and give the
+gateway one plain route to it. It owns the redirect, the callback, the cookie and the
+refresh, because it is in the request path rather than beside it. Envoy Gateway's
+`SecurityPolicy` OIDC is the same shape with the proxy folded into the gateway.
+
+Use ExternalAuth when the gateway is already doing ext-auth for everything else and you
+want one consistent mechanism; use the reverse-proxy wiring when you just want the browser
+case to work.
 
 So v0.4 is mostly **documentation and example manifests** — Envoy Gateway, Traefik, and
 plain oauth2-proxy — not features.
