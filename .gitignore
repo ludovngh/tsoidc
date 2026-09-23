@@ -1,0 +1,4 @@
+/tsoidc
+*.exe
+/var/
+.DS_Store
