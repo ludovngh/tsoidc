@@ -131,4 +131,5 @@ go build -o tsoidc .
 
 ## Design
 
-The reasoning behind the shape of this, and what is planned next, is in [ARCHITECTURE.md](ARCHITECTURE.md).
+The reasoning behind the shape of this is in [ARCHITECTURE.md](ARCHITECTURE.md); what is
+planned next is in [ROADMAP.md](ROADMAP.md).

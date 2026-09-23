@@ -117,18 +117,16 @@ Deliberate fail-closed choices, each of which could plausibly have gone the othe
 JWKS caching. OAuth-client key minting, ephemeral nodes, idle reaping. Streaming-safe
 (`FlushInterval: -1`). `/healthz`. Unit tests on the mapping, validation and naming logic.
 
-**v0.2 — operability.** Prometheus metrics (requests by rule and status, node bring-up
-latency and failures, live node count). Structured access logging behind a flag. Optional
-per-rule upstream, so one instance can front several services. A `-check` mode that
-validates config and verifies the OAuth client can apply every tag a rule names — turning
-the most common production failure into a startup error.
+The plan beyond that — sidecar fitness, declarative bootstrap, what a control plane
+would look like, and sitting behind a gateway so a browser login can reach a tailnet
+service — is in [ROADMAP.md](ROADMAP.md).
 
-**v0.3 — per-user identity (only if it earns its place).** A node registered by the *user*
-through an interactive login, held per principal, so the upstream sees a person rather than
-a tag. This unlocks per-user policy upstream and is the only way to do so — at the cost of
-holding a node whose scope is that user's full ACL, which cannot be narrowed by a tag
-(tagging replaces user ownership). It changes the security model in §5 materially, so it is
-a decision, not an increment.
+One item on it belongs here rather than there, because it changes §5 rather than extending
+it: **per-user identity**, a node registered by the *user* through an interactive login and
+held per principal, so the upstream sees a person rather than a tag. It is the only way to
+get per-user policy upstream, and it costs holding a node whose scope is that user's full
+ACL — which cannot be narrowed by a tag, since tagging replaces user ownership. A decision,
+not an increment.
 
 **Non-goals.** Authorization. Token exchange or credential storage. Being a general
 reverse proxy. Anything that requires the upstream to trust a header.
