@@ -1,0 +1,77 @@
+# tsoidc
+
+A reverse proxy that verifies an OIDC bearer token, maps its claims to Tailscale tags,
+and forwards the request from a `tsnet` node wearing exactly those tags. It is an
+identity broker: a bug here hands a caller someone else's tailnet identity. Read
+[ARCHITECTURE.md](ARCHITECTURE.md) for why it is shaped this way.
+
+## Commands
+
+```sh
+go build ./...
+go vet ./...
+go test -race ./...
+gofmt -l .        # must print nothing
+```
+
+## Layout
+
+One `package main`, deliberately flat until someone needs to embed it.
+
+| File | Owns |
+|---|---|
+| `cli.go` | flags + file + env → `Config` |
+| `config.go` | `Config`, defaults, file loading, validation |
+| `auth.go` | OIDC verification |
+| `rules.go` | claims → tags (pure) |
+| `pool.go` | one `tsnet` node per tag set, reverse proxy per node |
+| `main.go` | HTTP server and the request path |
+
+## Invariants
+
+Each of these is a security property. A change that breaks one is a bug, even if the
+tests pass.
+
+1. **One `http.Transport` per node, never shared.** The dialer is the identity; a
+   shared transport pools connections across identities.
+2. **Pool key is the sorted tag set** (`tagKey`). Different tag sets never share a node.
+3. **No match is a deny.** No default rule, no fallback identity, no "allow if no rules".
+4. **Tags are a closed set from config.** Never derived from a claim, header or path.
+5. **Fail closed at startup:** an issuer with no audience, a rule with no claims, an
+   unknown config key and a malformed tag are all errors.
+6. **The unverified `iss` only selects a verifier.** Every claim used for a decision comes
+   from a token whose signature, issuer, audience and expiry were checked.
+7. **Upstream gets no caller credentials or forwarding headers:** `Authorization` is
+   stripped unless `passAuthorization`, and `X-Forwarded-*` / `Forwarded` always are.
+8. **The Tailscale credential is environment-only.** Never a flag, a config key, or a log line.
+9. **Caller-facing errors are terse; logs are detailed.** A response must not tell a
+   caller *why* their token failed.
+10. **`*` is a trailing wildcard only.**
+
+## Conventions
+
+- Standard library first. A new dependency needs a reason in the PR description.
+- Comments explain *why*, not what; match the density of the surrounding code.
+- Tests are table-driven and need no network. Security decisions get a test for the
+  deny path, not just the allow path.
+- User-visible behaviour changes update `README.md`, and `tsoidc.example.yaml` if the
+  config schema changes (`TestExampleConfigIsValid` enforces the latter).
+
+## Reviewing a PR
+
+Report, in this order of importance:
+
+1. **Breaks an invariant above.** Always, with the invariant's number.
+2. **Correctness:** races in `pool.go` (fields read after `ready` must be written
+   before it closes, or under `p.mu`), leaked nodes or goroutines, wrong HTTP status,
+   error paths that fail open.
+3. **Missing tests** for a new decision or a new deny path.
+4. **Docs out of sync** with behaviour.
+
+Do not comment on formatting (gofmt owns it), naming preferences, or style the
+surrounding code already uses. Do not restate what the diff does. If nothing reaches the
+bar, say so in one line — an empty review is a good outcome, not a failure.
+
+For each finding: the file and line, what goes wrong, and a concrete input or sequence
+that triggers it. If you can't name a trigger, it is a question, not a finding — ask it
+as one.
