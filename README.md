@@ -171,4 +171,8 @@ go test -race ./...
 go build .
 ```
 
+Pull requests get an automated review from Claude; ask follow-ups with `@claude` in a
+comment. The invariants it checks — and that any change must keep — are in
+[CLAUDE.md](CLAUDE.md).
+
 MIT licensed.
