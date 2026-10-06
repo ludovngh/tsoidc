@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"log/slog"
@@ -86,16 +88,17 @@ func newReverseProxy(upstream *url.URL, passAuthorization bool, dial func(ctx co
 
 var notHostname = regexp.MustCompile(`[^a-z0-9-]+`)
 
-// nodeHostname derives a stable, legal node name from the tag set, so the admin console
-// shows what a node is rather than a random string.
+// nodeHostname is readable in the admin console, and unique per tag set: the readable
+// part is lossy, and the name also picks the node's state dir.
 func nodeHostname(prefix string, tags []string) string {
-	name := strings.ToLower(strings.ReplaceAll(tagKey(tags), "tag:", ""))
-	name = notHostname.ReplaceAllString(name, "-")
-	name = strings.Trim(prefix+"-"+name, "-")
-	if len(name) > 63 {
-		name = name[:63]
-	}
-	return name
+	key := tagKey(tags)
+	sum := sha256.Sum256([]byte(key))
+	suffix := "-" + hex.EncodeToString(sum[:4])
+
+	readable := strings.ToLower(strings.ReplaceAll(key, "tag:", ""))
+	readable = strings.Trim(notHostname.ReplaceAllString(prefix+"-"+readable, "-"), "-")
+	readable = strings.TrimRight(readable[:min(len(readable), 63-len(suffix))], "-")
+	return readable + suffix
 }
 
 func firstIP[T fmt.Stringer](ips []T) string {

@@ -1,6 +1,10 @@
 package main
 
-import "testing"
+import (
+	"regexp"
+	"strings"
+	"testing"
+)
 
 var rules = []Rule{
 	{Name: "eng", Claims: map[string][]string{"groups": {"engineering"}}, Tags: []string{"tag:tsoidc-eng"}},
@@ -70,7 +74,30 @@ func TestTagKeyIsOrderIndependent(t *testing.T) {
 
 func TestNodeHostname(t *testing.T) {
 	got := nodeHostname("tsoidc", []string{"tag:tsoidc-eng", "tag:admin"})
-	if want := "tsoidc-admin-tsoidc-eng"; got != want {
-		t.Fatalf("got %q, want %q", got, want)
+	if !strings.HasPrefix(got, "tsoidc-admin-tsoidc-eng-") {
+		t.Errorf("got %q, want the tags readable in it", got)
+	}
+	if again := nodeHostname("tsoidc", []string{"tag:admin", "tag:tsoidc-eng"}); again != got {
+		t.Errorf("tag order changed the name: %q vs %q", again, got)
+	}
+}
+
+// The name picks the state dir, so two tag sets must never share one.
+func TestNodeHostnameIsUniquePerTagSet(t *testing.T) {
+	long := strings.Repeat("x", 60)
+	for _, pair := range [][2][]string{
+		{{"tag:a-b"}, {"tag:a", "tag:b"}},
+		{{"tag:Eng"}, {"tag:eng"}},
+		{{"tag:" + long + "1"}, {"tag:" + long + "2"}},
+	} {
+		a, b := nodeHostname("tsoidc", pair[0]), nodeHostname("tsoidc", pair[1])
+		if a == b {
+			t.Errorf("%v and %v both named %q", pair[0], pair[1], a)
+		}
+		for _, name := range []string{a, b} {
+			if len(name) > 63 || !regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`).MatchString(name) {
+				t.Errorf("%q is not a valid hostname", name)
+			}
+		}
 	}
 }

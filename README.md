@@ -111,7 +111,7 @@ flag or the file. It is either:
 | `--pass-authorization` | off | Also forward the caller's token upstream. |
 | `--state-dir` | user cache dir | tsnet state. Disposable — nodes are ephemeral. |
 | `--idle-timeout` | `15m` | Close a node unused for this long. |
-| `--hostname-prefix` | `tsoidc` | Nodes are named `<prefix>-<tags>`. |
+| `--hostname-prefix` | `tsoidc` | Nodes are named `<prefix>-<tags>-<hash>`. |
 | `--log-json` | off | Structured logs for production. |
 
 `GET /.tsoidc/healthz` reports liveness and the number of nodes up. Every other path is
