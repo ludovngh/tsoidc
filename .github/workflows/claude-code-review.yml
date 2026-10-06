@@ -32,6 +32,12 @@ jobs:
         with:
           go-version-file: go.mod
 
+      # Compile everything, tests included, before Claude starts: building tailscale from
+      # cold takes minutes, and the review would otherwise give up waiting on its own
+      # `go test`. With the build cached, Claude's vet and test runs take seconds.
+      - name: Warm the build cache
+        run: go test -race -run '^$' ./...
+
       # A direct prompt rather than the code-review plugin: the plugin starts background
       # agents that the Action ends the session before they report, so it exits green
       # without posting anything (anthropics/claude-code-action#1646).
