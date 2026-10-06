@@ -52,7 +52,10 @@ tests pass.
 ## Conventions
 
 - Standard library first. A new dependency needs a reason in the PR description.
-- Comments explain *why*, not what; match the density of the surrounding code.
+- The code is the documentation. Prefer a clear name or a small function over a comment.
+- Keep comments short and rare: one line on *why*, only where the code can't say it —
+  a security reason, a non-obvious constraint, a link to an upstream issue. Never restate
+  what the code does.
 - Tests are table-driven and need no network. Security decisions get a test for the
   deny path, not just the allow path.
 - User-visible behaviour changes update `README.md`, and `tsoidc.example.yaml` if the
