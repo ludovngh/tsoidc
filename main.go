@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -26,36 +27,51 @@ import (
 	"time"
 )
 
+// healthPath is under a prefix no sane upstream uses, so the health check never shadows
+// one of the upstream's own paths.
+const healthPath = "/.tsoidc/healthz"
+
 func main() {
-	cfgPath := flag.String("config", "tsoidc.yaml", "path to the config file")
-	flag.Parse()
-
-	log := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
-
-	cfg, err := LoadConfig(*cfgPath)
-	if err != nil {
-		log.Error("config", "err", err)
-		os.Exit(1)
+	cfg, logJSON, err := parseArgs(os.Args[1:], os.Getenv, os.Stderr)
+	switch {
+	case errors.Is(err, flag.ErrHelp):
+		os.Exit(0)
+	case errors.Is(err, errUsage):
+		os.Exit(2)
+	case err != nil:
+		fmt.Fprintln(os.Stderr, "tsoidc:", err)
+		os.Exit(2)
 	}
 
+	log := newLogger(logJSON)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	if err := run(ctx, cfg, log); err != nil {
+		log.Error("exiting", "err", err)
+		os.Exit(1)
+	}
+}
+
+func newLogger(asJSON bool) *slog.Logger {
+	if asJSON {
+		return slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	}
+	return slog.New(slog.NewTextHandler(os.Stderr, nil))
+}
+
+// run serves until ctx is cancelled.
+func run(ctx context.Context, cfg Config, log *slog.Logger) error {
 	verifier, err := NewVerifier(ctx, cfg.Issuers)
 	if err != nil {
-		log.Error("oidc discovery", "err", err)
-		os.Exit(1)
+		return fmt.Errorf("oidc discovery: %w", err)
 	}
 
-	pool, err := NewPool(cfg, log)
-	if err != nil {
-		log.Error("tailscale", "err", err)
-		os.Exit(1)
-	}
+	pool := NewPool(cfg, log)
 	defer pool.Close()
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET "+healthPath, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{"ok": true, "nodes": pool.Nodes()})
 	})
@@ -74,17 +90,28 @@ func main() {
 	}()
 
 	log.Info("listening", "addr", cfg.Listen, "upstream", cfg.Upstream, "rules", len(cfg.Rules))
-	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		log.Error("serve", "err", err)
-		os.Exit(1)
+	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+		return err
 	}
+	return nil
 }
+
+// tokenVerifier and egressPool are what the request path needs from *Verifier and
+// *Pool, so it can be tested without an identity provider or a tailnet.
+type (
+	tokenVerifier interface {
+		Verify(ctx context.Context, raw string) (Claims, error)
+	}
+	egressPool interface {
+		Serve(w http.ResponseWriter, r *http.Request, tags []string) error
+	}
+)
 
 // handler is the whole request path: verify, map, proxy.
 type handler struct {
-	verifier *Verifier
+	verifier tokenVerifier
 	rules    []Rule
-	pool     *Pool
+	pool     egressPool
 	log      *slog.Logger
 }
 
@@ -117,21 +144,19 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	proxy, err := h.pool.Proxy(r.Context(), rule.Tags)
-	if err != nil {
+	who := []any{
+		"sub", claims.String("sub"), "iss", claims.String("iss"),
+		"rule", rule.Name, "tags", strings.Join(rule.Tags, ","),
+		"method", r.Method, "path", r.URL.Path,
+	}
+	if err := h.pool.Serve(w, r, rule.Tags); err != nil {
 		// Almost always the tailnet policy not owning the tag, or the OAuth client not
 		// being allowed to apply it. Loud, because it is a misconfiguration, not a caller error.
-		h.log.Error("node unavailable", "tags", rule.Tags, "err", err)
+		h.log.Error("node unavailable", append(who, "err", err)...)
 		http.Error(w, "tailnet node unavailable", http.StatusBadGateway)
 		return
 	}
-
-	h.log.Info("proxy",
-		"sub", claims.String("sub"), "iss", claims.String("iss"),
-		"rule", rule.Name, "tags", strings.Join(rule.Tags, ","),
-		"method", r.Method, "path", r.URL.Path, "setup_ms", time.Since(start).Milliseconds())
-
-	proxy.ServeHTTP(w, r)
+	h.log.Info("proxied", append(who, "ms", time.Since(start).Milliseconds())...)
 }
 
 // bearer pulls the token out of the Authorization header, case-insensitively on the scheme.

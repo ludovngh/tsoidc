@@ -2,9 +2,13 @@ package main
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 )
+
+// validTag is the shape Tailscale accepts for a tag name.
+var validTag = regexp.MustCompile(`^tag:[A-Za-z0-9][A-Za-z0-9-]*$`)
 
 // Rule maps a set of claim constraints to the tailnet tags a matching caller borrows.
 //
@@ -38,8 +42,8 @@ func (r Rule) validate() error {
 		return fmt.Errorf("tags must not be empty")
 	}
 	for _, t := range r.Tags {
-		if !strings.HasPrefix(t, "tag:") {
-			return fmt.Errorf("tag %q must start with \"tag:\"", t)
+		if !validTag.MatchString(t) {
+			return fmt.Errorf("tag %q is not a tailnet tag (want tag:name, letters, digits and dashes)", t)
 		}
 	}
 	return nil

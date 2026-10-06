@@ -11,4 +11,5 @@ COPY --from=build /tsoidc /tsoidc
 VOLUME /var/lib/tsoidc
 USER nonroot:nonroot
 EXPOSE 8080
-ENTRYPOINT ["/tsoidc", "-config", "/etc/tsoidc/tsoidc.yaml"]
+# Container defaults; pass the rest as arguments, e.g. `--config /etc/tsoidc/tsoidc.yaml`.
+ENTRYPOINT ["/tsoidc", "--listen", ":8080", "--state-dir", "/var/lib/tsoidc"]

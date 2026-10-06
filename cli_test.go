@@ -1,0 +1,184 @@
+package main
+
+import (
+	"errors"
+	"flag"
+	"io"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+const oauthSecret = "tskey-client-abc-123"
+
+// minimal is the shortest command line that yields a valid config.
+var minimal = []string{
+	"--upstream", "http://api.tailnet.ts.net",
+	"--issuer", "https://idp.example.com", "--audience", "tsoidc",
+	"--allow", "sub=alice", "--tag", "tag:eng",
+}
+
+func env(kv ...string) func(string) string {
+	m := map[string]string{}
+	for i := 0; i+1 < len(kv); i += 2 {
+		m[kv[i]] = kv[i+1]
+	}
+	return func(k string) string { return m[k] }
+}
+
+func writeConfig(t *testing.T, body string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "tsoidc.yaml")
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestParseArgsFlagsOnly(t *testing.T) {
+	args := append(minimal, "--allow", "groups=eng", "--allow", "groups=ops", "--tag", "tag:ci")
+	cfg, _, err := parseArgs(args, env("TS_AUTHKEY", oauthSecret), io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if want := []IssuerConfig{{Issuer: "https://idp.example.com", Audiences: []string{"tsoidc"}}}; !reflect.DeepEqual(cfg.Issuers, want) {
+		t.Errorf("issuers = %+v, want %+v", cfg.Issuers, want)
+	}
+	want := []Rule{{
+		Name:   "cli",
+		Claims: map[string][]string{"sub": {"alice"}, "groups": {"eng", "ops"}},
+		Tags:   []string{"tag:eng", "tag:ci"},
+	}}
+	if !reflect.DeepEqual(cfg.Rules, want) {
+		t.Errorf("rules = %+v, want %+v", cfg.Rules, want)
+	}
+	if cfg.Listen != "localhost:8080" {
+		t.Errorf("listen = %q, want the loopback default", cfg.Listen)
+	}
+	if cfg.AuthKey != oauthSecret+"?preauthorized=true" {
+		t.Errorf("auth key = %q", cfg.AuthKey)
+	}
+}
+
+func TestParseArgsFlagsOverrideFile(t *testing.T) {
+	path := writeConfig(t, `
+listen: :9000
+upstream: http://from-file.ts.net
+idleTimeout: 1h
+issuers:
+  - issuer: https://idp.example.com
+    audiences: [tsoidc]
+rules:
+  - name: eng
+    claims: { groups: [eng] }
+    tags: [tag:eng]
+`)
+	cfg, _, err := parseArgs([]string{"--config", path, "--upstream", "http://from-flag.ts.net"}, env("TS_AUTHKEY", oauthSecret), io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Upstream != "http://from-flag.ts.net" {
+		t.Errorf("upstream = %q, want the flag to win", cfg.Upstream)
+	}
+	if cfg.Listen != ":9000" || cfg.IdleTimeout != time.Hour {
+		t.Errorf("listen = %q, idleTimeout = %v, want the file's values kept", cfg.Listen, cfg.IdleTimeout)
+	}
+	if cfg.HostnamePrefix != "tsoidc" {
+		t.Errorf("hostnamePrefix = %q, want the default", cfg.HostnamePrefix)
+	}
+}
+
+func TestParseArgsErrors(t *testing.T) {
+	fileWithRules := `
+upstream: http://api.ts.net
+issuers: [{ issuer: "https://idp.example.com", audiences: [x] }]
+rules:
+  - { name: a, claims: { sub: [a] }, tags: [tag:a] }
+  - { name: b, claims: { sub: [b] }, tags: [tag:b] }
+`
+	for _, tc := range []struct {
+		name    string
+		args    func(t *testing.T) []string
+		authKey string
+		want    string // substring of the error
+	}{
+		{"no credential", func(*testing.T) []string { return minimal }, "", "TS_AUTHKEY"},
+		{"plain key, two tag sets", func(t *testing.T) []string {
+			return []string{"--config", writeConfig(t, fileWithRules)}
+		}, "tskey-auth-xyz", "cannot serve 2 distinct tag sets"},
+		{"issuer in flags and file", func(t *testing.T) []string {
+			return []string{"--config", writeConfig(t, fileWithRules), "--issuer", "https://other.example.com", "--audience", "x"}
+		}, oauthSecret, "--issuer conflicts"},
+		{"rule in flags and file", func(t *testing.T) []string {
+			return []string{"--config", writeConfig(t, fileWithRules), "--allow", "sub=c", "--tag", "tag:c"}
+		}, oauthSecret, "--allow/--tag conflict"},
+		{"audience without issuer", func(*testing.T) []string {
+			return []string{"--upstream", "http://api.ts.net", "--audience", "x", "--allow", "sub=a", "--tag", "tag:a"}
+		}, oauthSecret, "--audience needs --issuer"},
+		{"issuer without audience", func(*testing.T) []string {
+			return []string{"--upstream", "http://api.ts.net", "--issuer", "https://idp.example.com", "--allow", "sub=a", "--tag", "tag:a"}
+		}, oauthSecret, "at least one audience"},
+		{"allow without tag", func(*testing.T) []string {
+			return []string{"--upstream", "http://api.ts.net", "--issuer", "https://idp.example.com", "--audience", "x", "--allow", "sub=a"}
+		}, oauthSecret, "tags must not be empty"},
+		{"malformed allow", func(*testing.T) []string { return append(minimal, "--allow", "groups") }, oauthSecret, "want claim=value"},
+		{"unknown key in file", func(t *testing.T) []string {
+			return []string{"--config", writeConfig(t, "tailscale:\n  authKey: x\n")}
+		}, oauthSecret, "field tailscale not found"},
+		{"stray argument", func(*testing.T) []string { return append(minimal, "serve") }, oauthSecret, "unexpected argument"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := parseArgs(tc.args(t), env("TS_AUTHKEY", tc.authKey), io.Discard)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want it to mention %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseArgsUsage(t *testing.T) {
+	if _, _, err := parseArgs([]string{"-h"}, env(), io.Discard); !errors.Is(err, flag.ErrHelp) {
+		t.Errorf("-h: err = %v, want flag.ErrHelp", err)
+	}
+	if _, _, err := parseArgs([]string{"--nope"}, env(), io.Discard); !errors.Is(err, errUsage) {
+		t.Errorf("unknown flag: err = %v, want errUsage", err)
+	}
+}
+
+func TestAuthKeyFromEnv(t *testing.T) {
+	if got := authKeyFromEnv(env("TS_CLIENT_SECRET", "s", "TS_AUTHKEY", "k")); got != "k" {
+		t.Errorf("got %q, want TS_AUTHKEY to take precedence", got)
+	}
+	if got := authKeyFromEnv(env("TS_CLIENT_SECRET", "s")); got != "s" {
+		t.Errorf("got %q, want TS_CLIENT_SECRET as a fallback", got)
+	}
+}
+
+func TestWithPreauthorized(t *testing.T) {
+	for in, want := range map[string]string{
+		"tskey-auth-xyz":                     "tskey-auth-xyz",
+		"tskey-client-x":                     "tskey-client-x?preauthorized=true",
+		"tskey-client-x?ephemeral=true":      "tskey-client-x?ephemeral=true&preauthorized=true",
+		"tskey-client-x?preauthorized=false": "tskey-client-x?preauthorized=false",
+		"":                                   "",
+	} {
+		if got := withPreauthorized(in); got != want {
+			t.Errorf("withPreauthorized(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// The example in the repo is documentation; it must stay a valid config.
+func TestExampleConfigIsValid(t *testing.T) {
+	cfg, _, err := parseArgs([]string{"--config", "tsoidc.example.yaml"}, env("TS_AUTHKEY", oauthSecret), io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Rules) != 3 || len(cfg.Issuers) != 2 {
+		t.Fatalf("got %d rules and %d issuers, want 3 and 2", len(cfg.Rules), len(cfg.Issuers))
+	}
+}
