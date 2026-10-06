@@ -30,7 +30,7 @@ type Config struct {
 	Rules   []Rule         `yaml:"rules"`
 
 	StateDir       string        `yaml:"stateDir"`       // tsnet state; disposable, the nodes are ephemeral
-	HostnamePrefix string        `yaml:"hostnamePrefix"` // node names: <prefix>-<tags>
+	HostnamePrefix string        `yaml:"hostnamePrefix"` // node names: <prefix>-<tags>-<hash>
 	IdleTimeout    time.Duration `yaml:"idleTimeout"`    // close a node unused for this long
 
 	// AuthKey is how nodes join, read from the environment only — never from the file or
