@@ -87,13 +87,22 @@ Fail-closed choices, each of which could plausibly have gone the other way:
 
 ## Testing
 
-The security-relevant decisions — claim matching, config validation, flag parsing — are
-pure and unit-tested without a network.
+Everything but the tailnet itself is tested without a network:
 
-Joining and dialing need a real tailnet and are not yet covered. The plan is an
-integration test, gated on `TS_TEST_*` variables, that brings a node up under a disposable
-tag, dials a `tsnet` echo server, and asserts that the server's `WhoIs` of the peer reports
-the expected tags. That one assertion is the project's actual contract.
+- **Claim matching, config validation, flag parsing**: pure functions.
+- **Token verification** against an OIDC provider running in the test: forged issuer,
+  wrong audience, expiry.
+- **The request path** with a fake verifier and pool: every status code, and that a
+  denied caller never reaches the pool.
+- **The proxy**: caller credentials and forwarding headers never reach the upstream.
+- **The pool** with a fake join: one node per tag set, a node serving a stream is never
+  reaped, and a replacement node never starts while the one it replaces is still closing.
+
+`joinTailnet` itself, about thirty lines of `tsnet` setup, needs a real tailnet and is not
+covered. The plan is an integration test, gated on `TS_TEST_*` variables, that brings a node
+up under a disposable tag, dials a `tsnet` echo server, and asserts that the server's
+`WhoIs` of the peer reports the expected tags. That one assertion is the project's actual
+contract.
 
 ## Not yet
 

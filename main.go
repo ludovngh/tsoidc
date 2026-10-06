@@ -96,11 +96,22 @@ func run(ctx context.Context, cfg Config, log *slog.Logger) error {
 	return nil
 }
 
+// tokenVerifier and egressPool are what the request path needs from *Verifier and
+// *Pool, so it can be tested without an identity provider or a tailnet.
+type (
+	tokenVerifier interface {
+		Verify(ctx context.Context, raw string) (Claims, error)
+	}
+	egressPool interface {
+		Serve(w http.ResponseWriter, r *http.Request, tags []string) error
+	}
+)
+
 // handler is the whole request path: verify, map, proxy.
 type handler struct {
-	verifier *Verifier
+	verifier tokenVerifier
 	rules    []Rule
-	pool     *Pool
+	pool     egressPool
 	log      *slog.Logger
 }
 
@@ -133,21 +144,19 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	proxy, err := h.pool.Proxy(r.Context(), rule.Tags)
-	if err != nil {
+	who := []any{
+		"sub", claims.String("sub"), "iss", claims.String("iss"),
+		"rule", rule.Name, "tags", strings.Join(rule.Tags, ","),
+		"method", r.Method, "path", r.URL.Path,
+	}
+	if err := h.pool.Serve(w, r, rule.Tags); err != nil {
 		// Almost always the tailnet policy not owning the tag, or the OAuth client not
 		// being allowed to apply it. Loud, because it is a misconfiguration, not a caller error.
-		h.log.Error("node unavailable", "tags", rule.Tags, "err", err)
+		h.log.Error("node unavailable", append(who, "err", err)...)
 		http.Error(w, "tailnet node unavailable", http.StatusBadGateway)
 		return
 	}
-
-	h.log.Info("proxy",
-		"sub", claims.String("sub"), "iss", claims.String("iss"),
-		"rule", rule.Name, "tags", strings.Join(rule.Tags, ","),
-		"method", r.Method, "path", r.URL.Path, "setup_ms", time.Since(start).Milliseconds())
-
-	proxy.ServeHTTP(w, r)
+	h.log.Info("proxied", append(who, "ms", time.Since(start).Milliseconds())...)
 }
 
 // bearer pulls the token out of the Authorization header, case-insensitively on the scheme.

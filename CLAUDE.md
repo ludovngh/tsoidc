@@ -24,7 +24,8 @@ One `package main`, deliberately flat until someone needs to embed it.
 | `config.go` | `Config`, defaults, file loading, validation |
 | `auth.go` | OIDC verification |
 | `rules.go` | claims → tags (pure) |
-| `pool.go` | one `tsnet` node per tag set, reverse proxy per node |
+| `pool.go` | one node per tag set: bring-up, in-flight counting, idle reaping |
+| `tailnet.go` | joining with `tsnet`, and the per-node reverse proxy |
 | `main.go` | HTTP server and the request path |
 
 ## Invariants
