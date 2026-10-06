@@ -1,14 +1,8 @@
-# tsoidc — example configuration. `${VAR}` is expanded from the environment.
+# tsoidc — example config, for when one --issuer and one rule on the command line
+# are not enough. Every key is optional except upstream, issuers and rules; flags
+# override the file. The Tailscale credential is never in here: set TS_AUTHKEY.
 
-listen: :8080
-
-# Anything reachable on the tailnet. The path is preserved, so this proxies
-# /api/v1/things -> http://internal-api.example-tailnet.ts.net/api/v1/things.
-upstream: http://internal-api.example-tailnet.ts.net
-
-# Forward the caller's bearer token upstream too. Off by default: the upstream
-# identifies the caller by tailnet peer identity, so it does not need the token.
-passAuthorization: false
+upstream: http://internal-api.example-tailnet.ts.net # path is preserved
 
 issuers:
   - issuer: https://idp.example.com
@@ -16,17 +10,9 @@ issuers:
   - issuer: https://token.actions.githubusercontent.com
     audiences: [https://tsoidc.example.com]
 
-tailscale:
-  tailnet: "-" # "-" = the OAuth client's own tailnet
-  oauthClientId: ${TS_OAUTH_CLIENT_ID}
-  oauthClientSecret: ${TS_OAUTH_CLIENT_SECRET}
-  hostnamePrefix: tsoidc
-  stateDir: /var/lib/tsoidc
-  idleTimeout: 15m
-
 # First match wins. No match is a deny — there is no default identity.
-# Every tag here must exist in the tailnet policy file (tagOwners) and be
-# applicable by the OAuth client above, or bring-up fails loudly with a 502.
+# Every tag here must be owned in the tailnet policy (tagOwners) and applicable
+# by the OAuth client, or the first request for it fails with a 502.
 rules:
   - name: engineering
     claims:
@@ -43,3 +29,10 @@ rules:
     claims:
       azp: [data-agent] # a service account's client id
     tags: [tag:tsoidc-agent, tag:tsoidc-data]
+
+# Defaults:
+# listen: localhost:8080
+# passAuthorization: false
+# stateDir: <user cache dir>/tsoidc
+# hostnamePrefix: tsoidc
+# idleTimeout: 15m

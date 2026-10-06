@@ -21,9 +21,9 @@ import (
 // sees, so two callers that map to the same tags are indistinguishable there (and may
 // share a node), while two callers that map to different tags must not share one.
 type Pool struct {
-	cfg    Config
-	minter *KeyMinter
-	log    *slog.Logger
+	cfg  Config
+	log  *slog.Logger
+	done chan struct{} // closed by Close; stops the reaper
 
 	mu     sync.Mutex
 	nodes  map[string]*node
@@ -42,13 +42,10 @@ type node struct {
 	lastUsed time.Time
 }
 
-func NewPool(cfg Config, log *slog.Logger) (*Pool, error) {
-	p := &Pool{cfg: cfg, log: log, nodes: map[string]*node{}}
-	if cfg.Tailscale.OAuthClientID != "" {
-		p.minter = NewKeyMinter(cfg.Tailscale.OAuthClientID, cfg.Tailscale.OAuthClientSecret, cfg.Tailscale.Tailnet)
-	}
+func NewPool(cfg Config, log *slog.Logger) *Pool {
+	p := &Pool{cfg: cfg, log: log, done: make(chan struct{}), nodes: map[string]*node{}}
 	go p.reap()
-	return p, nil
+	return p
 }
 
 // Proxy returns the reverse proxy that egresses as tags, bringing the node up on first
@@ -88,25 +85,17 @@ func (p *Pool) Proxy(ctx context.Context, tags []string) (*httputil.ReverseProxy
 func (p *Pool) bringUp(n *node, key string) {
 	defer close(n.ready)
 
-	authKey := p.cfg.Tailscale.AuthKey
-	if p.minter != nil {
-		// A key per bring-up: single-use, ephemeral, pre-authorized, and short-lived, so
-		// nothing long-lived is minted and nothing has to be revoked when a node goes away.
-		k, err := p.minter.Mint(context.Background(), n.tags)
-		if err != nil {
-			n.err = fmt.Errorf("mint auth key for %s: %w", key, err)
-			p.drop(key)
-			return
-		}
-		authKey = k
-	}
-
-	hostname := nodeHostname(p.cfg.Tailscale.HostnamePrefix, n.tags)
+	hostname := nodeHostname(p.cfg.HostnamePrefix, n.tags)
 	srv := &tsnet.Server{
-		Hostname:  hostname,
-		Dir:       filepath.Join(p.cfg.Tailscale.StateDir, hostname),
-		AuthKey:   authKey,
-		Ephemeral: true, // the node deregisters itself when this process lets go of it
+		Hostname: hostname,
+		Dir:      filepath.Join(p.cfg.StateDir, hostname),
+		// Given an OAuth client secret, tsnet mints a single-use, ephemeral key carrying
+		// AdvertiseTags itself, so nothing long-lived is minted and nothing has to be
+		// revoked when a node goes away. Given a tagged auth key, AdvertiseTags must be
+		// tags that key may apply, and a mismatch fails here rather than silently.
+		AuthKey:       p.cfg.AuthKey,
+		AdvertiseTags: n.tags,
+		Ephemeral:     true, // the node deregisters itself when this process lets go of it
 		UserLogf: func(f string, a ...any) {
 			p.log.Info("tsnet: "+strings.TrimSpace(fmt.Sprintf(f, a...)), "node", hostname)
 		},
@@ -123,8 +112,20 @@ func (p *Pool) bringUp(n *node, key string) {
 		return
 	}
 
-	n.srv = srv
-	n.rp = p.newProxy(srv)
+	// Close may have run while this node was joining, and it only closes nodes that are
+	// already up. Checking under the lock makes sure the node is closed one way or the other.
+	p.mu.Lock()
+	closed := p.closed
+	if !closed {
+		n.srv = srv
+		n.rp = p.newProxy(srv)
+	}
+	p.mu.Unlock()
+	if closed {
+		srv.Close()
+		n.err = fmt.Errorf("pool closed")
+		return
+	}
 	p.log.Info("node up", "node", hostname, "tags", strings.Join(n.tags, ","), "ip", firstIP(st.TailscaleIPs))
 }
 
@@ -173,13 +174,14 @@ func (p *Pool) drop(key string) {
 func (p *Pool) reap() {
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
-	for range t.C {
-		cutoff := time.Now().Add(-p.cfg.Tailscale.IdleTimeout)
-		p.mu.Lock()
-		if p.closed {
-			p.mu.Unlock()
+	for {
+		select {
+		case <-p.done:
 			return
+		case <-t.C:
 		}
+		cutoff := time.Now().Add(-p.cfg.IdleTimeout)
+		p.mu.Lock()
 		for key, n := range p.nodes {
 			select {
 			case <-n.ready:
@@ -206,7 +208,12 @@ func (p *Pool) Nodes() int {
 
 func (p *Pool) Close() {
 	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return
+	}
 	p.closed = true
+	close(p.done)
 	nodes := p.nodes
 	p.nodes = map[string]*node{}
 	p.mu.Unlock()

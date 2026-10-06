@@ -50,6 +50,8 @@ func TestRuleValidate(t *testing.T) {
 		{"claim with no values", Rule{Claims: map[string][]string{"sub": {}}, Tags: []string{"tag:x"}}, false},
 		{"no tags", Rule{Claims: map[string][]string{"sub": {"a"}}}, false},
 		{"tag missing prefix", Rule{Claims: map[string][]string{"sub": {"a"}}, Tags: []string{"eng"}}, false},
+		{"two tags in one", Rule{Claims: map[string][]string{"sub": {"a"}}, Tags: []string{"tag:a,tag:b"}}, false},
+		{"empty tag name", Rule{Claims: map[string][]string{"sub": {"a"}}, Tags: []string{"tag:"}}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := tc.rule.validate(); (err == nil) != tc.ok {

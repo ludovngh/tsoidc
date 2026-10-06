@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -26,36 +27,51 @@ import (
 	"time"
 )
 
+// healthPath is under a prefix no sane upstream uses, so the health check never shadows
+// one of the upstream's own paths.
+const healthPath = "/.tsoidc/healthz"
+
 func main() {
-	cfgPath := flag.String("config", "tsoidc.yaml", "path to the config file")
-	flag.Parse()
-
-	log := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
-
-	cfg, err := LoadConfig(*cfgPath)
-	if err != nil {
-		log.Error("config", "err", err)
-		os.Exit(1)
+	cfg, logJSON, err := parseArgs(os.Args[1:], os.Getenv, os.Stderr)
+	switch {
+	case errors.Is(err, flag.ErrHelp):
+		os.Exit(0)
+	case errors.Is(err, errUsage):
+		os.Exit(2)
+	case err != nil:
+		fmt.Fprintln(os.Stderr, "tsoidc:", err)
+		os.Exit(2)
 	}
 
+	log := newLogger(logJSON)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	if err := run(ctx, cfg, log); err != nil {
+		log.Error("exiting", "err", err)
+		os.Exit(1)
+	}
+}
+
+func newLogger(asJSON bool) *slog.Logger {
+	if asJSON {
+		return slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	}
+	return slog.New(slog.NewTextHandler(os.Stderr, nil))
+}
+
+// run serves until ctx is cancelled.
+func run(ctx context.Context, cfg Config, log *slog.Logger) error {
 	verifier, err := NewVerifier(ctx, cfg.Issuers)
 	if err != nil {
-		log.Error("oidc discovery", "err", err)
-		os.Exit(1)
+		return fmt.Errorf("oidc discovery: %w", err)
 	}
 
-	pool, err := NewPool(cfg, log)
-	if err != nil {
-		log.Error("tailscale", "err", err)
-		os.Exit(1)
-	}
+	pool := NewPool(cfg, log)
 	defer pool.Close()
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET "+healthPath, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{"ok": true, "nodes": pool.Nodes()})
 	})
@@ -74,10 +90,10 @@ func main() {
 	}()
 
 	log.Info("listening", "addr", cfg.Listen, "upstream", cfg.Upstream, "rules", len(cfg.Rules))
-	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		log.Error("serve", "err", err)
-		os.Exit(1)
+	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+		return err
 	}
+	return nil
 }
 
 // handler is the whole request path: verify, map, proxy.

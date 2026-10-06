@@ -1,143 +1,112 @@
-# Design & plan
+# Design
 
-## 1. The problem
+## The problem
 
-A Tailscale identity belongs to a **node**, not to a request.
+A Tailscale identity belongs to a **node**, not to a request. When a peer asks "who is
+calling me?", it asks the control plane about the *remote address* of the connection.
+There is no header to set and nothing an application can sign to claim a different
+identity than the one its node registered with.
 
-When a peer asks "who is calling me?", it asks the control plane about the *remote
-address* of the connection, and gets back a login name and a set of tags. There is no
-header to set, no token to present, and nothing an application can sign to assert a
-different identity than the one its node registered with.
+So the usual shape of an identity bridge — verify a credential, translate it, attach it
+to the outbound request — has nowhere to put the translated identity. The only lever is
+**which node the request leaves from**, and bridging N callers onto M identities means
+running M nodes. `tsnet` makes that cheap: a node is a struct inside one process, not a
+container outside it.
 
-That makes "let non-tailnet callers in" a harder problem than it first looks. The usual
-shape of an identity bridge — verify a credential, translate it, attach it to the outbound
-request — has no place to put the translated identity. The only lever is **which node the
-request egresses from**.
-
-So bridging N callers onto M identities means running M nodes. Everything else in this
-design follows from that sentence.
-
-## 2. Why not the alternatives
-
-| Approach | Why not |
+| Alternative | Why not |
 |---|---|
-| Assert identity in a header the upstream trusts | Requires the upstream to trust a header instead of the tailnet. Now anything that can reach the upstream can claim to be anyone, and the property that made the tailnet worth using is gone. |
-| One shared node for everyone | Works, and is the right answer when the caller's authorization is decided *before* this hop. But the upstream then sees one identity, so its own per-identity policy, telemetry and quotas all collapse to a single actor. |
-| One proxy container per identity, managed by an orchestrator | Correct, and heavy: every identity becomes a deployment, a service and a piece of platform configuration. Fine for three identities, absurd for thirty. |
-| Impersonate a real user | Not possible. An auth key minted by a machine **must** be tagged; only a human completing a login can register a node that belongs to a person. This is a hard boundary, not a gap. |
+| Assert identity in a header the upstream trusts | Anything that can reach the upstream can then claim to be anyone, and the property that made the tailnet worth using is gone. |
+| One shared node for everyone | Right when authorization is decided before this hop, but the upstream's per-identity policy, telemetry and quotas collapse to one actor. |
+| One proxy container per identity | Correct and heavy: every identity becomes a deployment. Fine for three, absurd for thirty. |
+| Impersonate a real user | Not possible. A machine-minted auth key must be tagged. |
 
-`tsnet` makes the second-to-last row cheap: a node becomes a struct literal inside one
-process rather than a container outside it. That is the whole insight this project is
-built on.
-
-## 3. The design
+## The request path
 
 ```text
-  request in                                                            request out
-  ──────────                                                            ───────────
   Authorization: Bearer <jwt>
         │
         ▼
-  ┌───────────────┐   iss → verifier      (auth.go)
-  │ verify        │   signature, iss, aud, exp checked; unknown issuer = 401
-  └───────┬───────┘
-          ▼
-  ┌───────────────┐   first match wins    (rules.go, pure + unit-tested)
-  │ map claims    │   no match = 403, because no mapping means no identity
-  │   → tag set   │
-  └───────┬───────┘
-          ▼
-  ┌───────────────┐   key = sorted tags   (pool.go)
-  │ pick the node │   hit  → reuse
-  │               │   miss → mint a single-use ephemeral tagged key, join, cache
-  └───────┬───────┘
-          ▼
-   reverse proxy over node.Dial ────────────────────────────────►  upstream
-   (its own Transport; the dialer IS the identity)                 WhoIs(peer) → tags
+  verify          auth.go    signature, iss, aud, exp; unknown issuer = 401
+        │
+        ▼
+  map claims      rules.go   first match wins; no match = 403
+  → tag set                  pure, unit-tested
+        │
+        ▼
+  pick the node   pool.go    key = sorted tags; miss → tsnet joins with those tags
+        │
+        ▼
+  reverse proxy over node.Dial ─────────────────────────►  upstream: WhoIs(peer) → tags
 ```
 
-Four decisions worth defending:
+`cli.go` and `config.go` turn flags, an optional file and the environment into a
+validated `Config`; `main.go` wires the above into an HTTP server.
 
-**Tags are a closed set, written in config.** Templating a tag from a claim
-(`tag:user-{{.email}}`) is the feature everyone asks for first. It cannot work: a tag the
-tailnet policy does not own cannot be applied, so a templated tag turns a configuration
-error into a runtime failure — and it turns a claim the issuer controls into a request for
-privileges. Every identity the bridge can borrow is therefore visible in one file, next to
-the policy that grants it.
+## Decisions worth defending
+
+**Tags are a closed set, written in config.** A tag templated from a claim cannot work:
+the tailnet policy must own a tag before it can be applied, so templating turns a config
+error into a runtime failure and lets a claim the issuer controls request privileges.
 
 **One node per tag *set*, not per caller.** The tag set is exactly what the upstream sees,
-so two callers mapping to the same tags are already indistinguishable there and may share
-a node. Two callers mapping to different tags must never share one. The pool key is the
-sorted tag list, which is also how Tailscale names a tagged node's identity.
+so callers mapping to the same tags are already indistinguishable there and may share a
+node. Callers mapping to different tags must never share one.
 
 **One `http.Transport` per node.** The dialer *is* the identity. A shared transport would
-pool connections across identities and eventually hand one caller another's node — the
-kind of bug that is invisible until it is a breach.
+pool connections across identities and eventually hand one caller another's node.
 
-**Keys are single-use and expire in minutes.** A key is minted per bring-up, consumed
-seconds later, and the node is ephemeral, so nothing long-lived is stored and nothing has
-to be revoked when a node goes away.
+**Nothing long-lived is minted.** With an OAuth client secret, tsnet mints a single-use,
+ephemeral key per node at join time. Nodes deregister when closed, so nothing has to be
+revoked or cleaned up.
 
-## 4. Deployment shapes
+**The credential is environment-only.** Not a flag (visible in `ps`), not the file (ends up
+in a repo).
 
-- **Single identity.** One static tagged auth key, one rule. No Tailscale API access
-  needed. This is the "we just need CI to reach the internal API" case.
-- **Several identities.** An OAuth client with `auth_keys` scope, one rule per identity
-  class. The common case, and what the pool exists for.
-- **Behind an existing gateway.** If something in front already authenticates callers,
-  point each of its routes at its own tsoidc instance (or rule) and let *its* policy decide
-  who reaches which. tsoidc then does mapping only, and the rules stay trivial.
+## Security model
 
-## 5. Security model
+tsoidc is a **mapping** component. It decides which tailnet identity a verified caller
+borrows; the tailnet policy and the upstream decide what that identity may do, and they
+remain the real boundary.
 
-What tsoidc is: a **mapping** component. It decides which tailnet identity a verified
-caller borrows. It does not decide what that identity may do — the tailnet policy and the
-upstream's own authorization do, and they remain the real boundary.
+It holds a credential that can mint nodes for every tag its OAuth client may apply. An
+attacker who owns the process can become any identity in that set, but none outside it.
+That set is the blast radius, and it is enumerable: give the OAuth client the narrowest one
+that works. It never holds user credentials, refresh tokens or long-lived node keys.
 
-What it holds: credentials that can mint nodes for every tag it is permitted to apply.
-An attacker who owns the process can therefore become any identity in that set — but not
-one outside it. Give its OAuth client the narrowest tag set that works; that set is the
-blast radius, and it is enumerable.
+Fail-closed choices, each of which could plausibly have gone the other way:
 
-What it never holds: user credentials, refresh tokens, or long-lived node keys.
-
-Deliberate fail-closed choices, each of which could plausibly have gone the other way:
-
-- An issuer with no configured audience is rejected at load — an unbound token is
-  replayable against anything that trusts the issuer.
-- A rule with no claim constraints is rejected at load — it would match every token.
-- An unmapped caller gets 403 rather than a default identity.
+- An issuer with no audience is rejected at startup — an unbound token is replayable.
+- A rule with no claim constraints is rejected at startup — it would match every token.
+- Unknown keys in the config file are rejected — a typo in a security config is not
+  silently ignored.
+- An unmapped caller gets 403, not a default identity.
 - `*` is a trailing wildcard only.
-- The caller's token is **not** forwarded upstream by default, and caller-supplied
-  `X-Forwarded-*` headers are stripped rather than passed on.
+- The caller's token is not forwarded upstream unless asked, and caller-supplied
+  `X-Forwarded-*` / `Forwarded` headers are stripped.
+- The default listen address is loopback.
 
-## 6. Status and plan
+## Testing
 
-**v0.1 — what exists now.** Verify, map, pool, proxy. Multi-issuer OIDC with discovery and
-JWKS caching. OAuth-client key minting, ephemeral nodes, idle reaping. Streaming-safe
-(`FlushInterval: -1`). `/healthz`. Unit tests on the mapping, validation and naming logic.
+The security-relevant decisions — claim matching, config validation, flag parsing — are
+pure and unit-tested without a network.
 
-The plan beyond that — sidecar fitness, declarative bootstrap, what a control plane
-would look like, and sitting behind a gateway so a browser login can reach a tailnet
-service — is in [ROADMAP.md](ROADMAP.md).
+Joining and dialing need a real tailnet and are not yet covered. The plan is an
+integration test, gated on `TS_TEST_*` variables, that brings a node up under a disposable
+tag, dials a `tsnet` echo server, and asserts that the server's `WhoIs` of the peer reports
+the expected tags. That one assertion is the project's actual contract.
 
-One item on it belongs here rather than there, because it changes §5 rather than extending
-it: **per-user identity**, a node registered by the *user* through an interactive login and
-held per principal, so the upstream sees a person rather than a tag. It is the only way to
-get per-user policy upstream, and it costs holding a node whose scope is that user's full
-ACL — which cannot be narrowed by a tag, since tagging replaces user ownership. A decision,
-not an increment.
+## Not yet
 
-**Non-goals.** Authorization. Token exchange or credential storage. Being a general
-reverse proxy. Anything that requires the upstream to trust a header.
+Ideas that have been thought through but not built, roughly in order of usefulness:
 
-## 7. Testing
+- `tsoidc explain --token` — which rule matches, and why the others don't.
+- Prewarming nodes at startup, with `/.tsoidc/healthz` failing until they are up (for
+  sidecars).
+- Hot reload of rules on `SIGHUP`.
+- Per-rule path allowlists.
+- Per-user identity — a node the user logs in themselves, so the upstream sees a person.
+  This changes the security model above rather than extending it: such a node's scope is
+  that user's full ACL and cannot be narrowed by a tag.
 
-The mapping, validation and naming logic is pure and unit-tested — that is where the
-security-relevant decisions live, and it needs no network.
-
-The bring-up path (key minting, joining, dialing) needs a real tailnet and is currently
-untested. The plan for it: a `TS_TEST_*`-gated integration test that mints a key for a
-disposable tag, brings a node up, dials a `tsnet` echo server running under a second tag,
-and asserts the server's `WhoIs` of the peer reports the expected tags. That single
-assertion is the project's actual contract; everything else is plumbing.
+**Non-goals:** authorization, credential storage, being a general reverse proxy, and
+anything that requires the upstream to trust a header.

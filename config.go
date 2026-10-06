@@ -1,17 +1,21 @@
 package main
 
 import (
+	"cmp"
+	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
 )
 
-// Config is the whole of tsoidc's configuration. `${VAR}` is expanded from the
-// environment before parsing, so secrets stay out of the file.
+// Config is the whole of tsoidc's configuration. Every field can be set by a flag; a
+// file is only needed for more than one issuer or rule.
 type Config struct {
 	Listen   string `yaml:"listen"`
 	Upstream string `yaml:"upstream"` // any address reachable ON the tailnet
@@ -22,9 +26,20 @@ type Config struct {
 	// blast radius grows.
 	PassAuthorization bool `yaml:"passAuthorization"`
 
-	Issuers   []IssuerConfig  `yaml:"issuers"`
-	Tailscale TailscaleConfig `yaml:"tailscale"`
-	Rules     []Rule          `yaml:"rules"`
+	Issuers []IssuerConfig `yaml:"issuers"`
+	Rules   []Rule         `yaml:"rules"`
+
+	StateDir       string        `yaml:"stateDir"`       // tsnet state; disposable, the nodes are ephemeral
+	HostnamePrefix string        `yaml:"hostnamePrefix"` // node names: <prefix>-<tags>
+	IdleTimeout    time.Duration `yaml:"idleTimeout"`    // close a node unused for this long
+
+	// AuthKey is how nodes join, read from the environment only — never from the file or
+	// a flag, so it ends up in neither a repo nor `ps`. Either:
+	//
+	//   - an OAuth client secret (tskey-client-…): tsnet mints a single-use, ephemeral key
+	//     per node with that node's tags. The only way to serve more than one tag set.
+	//   - a tagged auth key: every node wears that key's tags, so it serves one tag set.
+	AuthKey string `yaml:"-"`
 
 	upstreamURL *url.URL
 }
@@ -37,53 +52,62 @@ type IssuerConfig struct {
 	Audiences []string `yaml:"audiences"`
 }
 
-// TailscaleConfig says how nodes join. Two ways:
-//
-//   - oauthClientId/oauthClientSecret (recommended): tsoidc mints a single-use,
-//     ephemeral, pre-authorized auth key per tag set. This is the only way to serve
-//     more than one identity, because a static key's tags are fixed when it is created.
-//   - authKey: a static, already-tagged key. Simple, but every node it registers wears
-//     that key's tags — usable only with a single rule.
-type TailscaleConfig struct {
-	Tailnet           string `yaml:"tailnet"` // "-" = the OAuth client's own tailnet
-	OAuthClientID     string `yaml:"oauthClientId"`
-	OAuthClientSecret string `yaml:"oauthClientSecret"`
-	AuthKey           string `yaml:"authKey"`
-
-	HostnamePrefix string        `yaml:"hostnamePrefix"` // node names: <prefix>-<tags>
-	StateDir       string        `yaml:"stateDir"`       // tsnet state; disposable for ephemeral nodes
-	IdleTimeout    time.Duration `yaml:"idleTimeout"`    // close a node unused for this long
+func defaultConfig() Config {
+	return Config{
+		Listen:         "localhost:8080",
+		StateDir:       defaultStateDir(),
+		HostnamePrefix: "tsoidc",
+		IdleTimeout:    15 * time.Minute,
+	}
 }
 
-// LoadConfig reads, expands, defaults and validates the config file.
-func LoadConfig(path string) (Config, error) {
-	var cfg Config
-
-	raw, err := os.ReadFile(path)
+func defaultStateDir() string {
+	dir, err := os.UserCacheDir()
 	if err != nil {
-		return cfg, err
+		dir = os.TempDir()
 	}
-	if err := yaml.Unmarshal([]byte(os.ExpandEnv(string(raw))), &cfg); err != nil {
-		return cfg, err
-	}
+	return filepath.Join(dir, "tsoidc")
+}
 
-	if cfg.Listen == "" {
-		cfg.Listen = ":8080"
+// loadFile decodes a config file over cfg, so keys the file leaves out keep their
+// current values. Unknown keys are an error: a typo in a security config should not be
+// silently ignored.
+func loadFile(path string, cfg *Config) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
 	}
-	if cfg.Tailscale.Tailnet == "" {
-		cfg.Tailscale.Tailnet = "-"
-	}
-	if cfg.Tailscale.HostnamePrefix == "" {
-		cfg.Tailscale.HostnamePrefix = "tsoidc"
-	}
-	if cfg.Tailscale.StateDir == "" {
-		cfg.Tailscale.StateDir = "/var/lib/tsoidc"
-	}
-	if cfg.Tailscale.IdleTimeout == 0 {
-		cfg.Tailscale.IdleTimeout = 15 * time.Minute
-	}
+	defer f.Close()
 
-	return cfg, cfg.validate()
+	dec := yaml.NewDecoder(f)
+	dec.KnownFields(true)
+	if err := dec.Decode(cfg); err != nil && !errors.Is(err, io.EOF) {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	return nil
+}
+
+// authKeyFromEnv returns the Tailscale credential, under the names tsnet itself reads.
+func authKeyFromEnv(getenv func(string) string) string {
+	return cmp.Or(getenv("TS_AUTHKEY"), getenv("TS_AUTH_KEY"), getenv("TS_CLIENT_SECRET"))
+}
+
+func isOAuthSecret(key string) bool {
+	return strings.HasPrefix(key, "tskey-client-")
+}
+
+// withPreauthorized makes the keys tsnet mints from an OAuth secret pre-authorized.
+// tsnet defaults them to ephemeral (what we want) but not pre-authorized, and a node
+// waiting on manual approval in a tailnet with device approval on looks like a hang.
+// An explicit `preauthorized=` on the secret is left alone.
+func withPreauthorized(key string) string {
+	if !isOAuthSecret(key) || strings.Contains(key, "preauthorized=") {
+		return key
+	}
+	if strings.Contains(key, "?") {
+		return key + "&preauthorized=true"
+	}
+	return key + "?preauthorized=true"
 }
 
 func (c *Config) validate() error {
@@ -120,13 +144,11 @@ func (c *Config) validate() error {
 		}
 	}
 
-	ts := c.Tailscale
-	hasOAuth := ts.OAuthClientID != "" && ts.OAuthClientSecret != ""
-	if !hasOAuth && ts.AuthKey == "" {
-		return fmt.Errorf("tailscale: set either oauthClientId+oauthClientSecret or authKey")
+	if c.AuthKey == "" {
+		return fmt.Errorf("no Tailscale credential: set TS_AUTHKEY to an OAuth client secret (tskey-client-…) or a tagged auth key")
 	}
-	if !hasOAuth && len(distinctTagSets(c.Rules)) > 1 {
-		return fmt.Errorf("tailscale: a static authKey carries fixed tags, so it cannot serve %d distinct tag sets — use an OAuth client", len(distinctTagSets(c.Rules)))
+	if n := len(distinctTagSets(c.Rules)); n > 1 && !isOAuthSecret(c.AuthKey) {
+		return fmt.Errorf("a plain auth key carries fixed tags, so it cannot serve %d distinct tag sets — use an OAuth client secret", n)
 	}
 	return nil
 }
