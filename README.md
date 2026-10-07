@@ -240,10 +240,9 @@ to a caller with no token is `Bearer realm="tsoidc"`, which names no document to
 is a limit, not a missing flag. Closing it takes an authorization server *ahead* of
 tsoidc — one that handles the agent's discovery, registration and consent, mints its own
 tokens, and appears to tsoidc as one more entry in `issuers:`, pinned by a rule like any
-other. Run your own and tsoidc needs no changes. tsoidc itself will not grow one: by the
-owner decision recorded in [CLAUDE.md](CLAUDE.md) under *Open source first*, the OAuth
-2.1 front door belongs to the hosted product, where it is still being built and is not
-available yet.
+other. Run your own and tsoidc needs no changes. tsoidc itself will not grow one: the
+OAuth 2.1 front door belongs to a separate hosted product, which is not available yet
+(see *Open source first* in [CLAUDE.md](CLAUDE.md)).
 
 [mcp-auth]: https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization
 
