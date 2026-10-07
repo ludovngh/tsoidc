@@ -145,6 +145,7 @@ flag or the file. It is either:
 | `--idle-timeout` | `15m` | Close a node unused for this long. |
 | `--hostname-prefix` | `tsoidc` | Nodes are named `<prefix>-<tags>-<hash>`. |
 | `--log-json` | off | Structured logs for production. |
+| `--check` | | Validate the config, print its hash, and exit. Needs no `TS_AUTHKEY`. |
 
 `GET /.tsoidc/healthz` reports liveness, the number of nodes up, and `config`: a short
 hash of the endpoints in force. Every other path is proxied.
@@ -155,7 +156,9 @@ hash of the endpoints in force. Every other path is proxied.
 rules without dropping requests in flight. If the new config is invalid, or changes
 something only a restart can (`listen`, `stateDir`, `hostnamePrefix`, `idleTimeout`, the
 Tailscale credential), the old config stays in force and the error is logged; the
-`config` hash in the health check tells you whether a reload took. Nodes for tags no
+`config` hash in the health check tells you whether a reload took. To catch mistakes
+before sending the signal, run `tsoidc --config tsoidc.yaml --check` first, in CI or
+on the host: it prints the same hash the health check will report once the reload takes. Nodes for tags no
 rule uses any more close once idle.
 
 ### Request log
