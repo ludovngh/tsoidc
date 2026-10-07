@@ -77,6 +77,9 @@ var sharedIssuers = map[string][]string{
 	"https://accounts.google.com":                 {"sub", "email", "hd"},
 	"https://agent.buildkite.com":                 {"organization_slug"},
 	"https://app.terraform.io":                    {"terraform_organization_id", "terraform_organization_name"},
+	// Anthropic does not verify that the admin registering a gateway address owns it, so
+	// another organization can point its agents at your host and get a valid aud.
+	"https://identity.anthropic.com/agents": {"tenant"},
 }
 
 func defaultConfig() Config {
