@@ -138,17 +138,9 @@ func withPreauthorized(key string) string {
 }
 
 func (c *Config) validate() error {
-	if c.Host != "" {
-		return errors.New("host only applies to an entry under endpoints")
-	}
-	if len(c.Endpoints) == 0 {
-		if err := c.Endpoint.validate(); err != nil {
-			return err
-		}
-	} else if err := c.validateEndpoints(); err != nil {
+	if err := c.validateEndpoints(); err != nil {
 		return err
 	}
-
 	if c.AuthKey == "" {
 		return fmt.Errorf("no Tailscale credential: set TS_AUTHKEY to an OAuth client secret (tskey-client-…) or a tagged auth key")
 	}
@@ -158,7 +150,14 @@ func (c *Config) validate() error {
 	return nil
 }
 
+// validateEndpoints checks everything but the credential.
 func (c *Config) validateEndpoints() error {
+	if c.Host != "" {
+		return errors.New("host only applies to an entry under endpoints")
+	}
+	if len(c.Endpoints) == 0 {
+		return c.Endpoint.validate()
+	}
 	if c.Upstream != "" || len(c.Issuers) > 0 || len(c.Rules) > 0 || c.PassAuthorization {
 		return errors.New("with endpoints, upstream, issuers, rules and passAuthorization go inside each endpoint")
 	}

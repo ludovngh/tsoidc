@@ -236,3 +236,27 @@ func TestExampleConfigIsValid(t *testing.T) {
 		t.Fatalf("got %d rules and %d issuers, want 3 and 2", len(cfg.Rules), len(cfg.Issuers))
 	}
 }
+
+// --check lints a config where the Tailscale secret is not available, but still runs
+// the credential checks when it is.
+func TestParseArgsCheck(t *testing.T) {
+	twoTagSets := writeConfig(t, endpointsFile("a.example.com", "b.example.com"))
+	for _, tc := range []struct {
+		name    string
+		args    []string
+		authKey string
+		want    string // substring of the error; "" = valid
+	}{
+		{"valid, no credential", []string{"--check", "--config", twoTagSets}, "", ""},
+		{"invalid, no credential", append([]string{"--check"}, "--upstream", "http://api.ts.net", "--issuer", "https://idp.example.com", "--allow", "sub=a", "--tag", "tag:a"), "", "at least one audience"},
+		{"plain key, two tag sets", []string{"--check", "--config", twoTagSets}, "tskey-auth-xyz", "cannot serve 2 distinct tag sets"},
+		{"serving still needs a credential", []string{"--config", twoTagSets}, "", "TS_AUTHKEY"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := parseArgs(tc.args, env("TS_AUTHKEY", tc.authKey), io.Discard)
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
