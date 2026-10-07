@@ -33,6 +33,9 @@ import (
 	"time"
 )
 
+// version is set at build time: -ldflags "-X main.version=v1.2.3".
+var version = "dev"
+
 // healthPath is under a prefix no sane upstream uses, so the health check never shadows
 // one of the upstream's own paths.
 const healthPath = "/.tsoidc/healthz"
@@ -47,6 +50,9 @@ func main() {
 	case err != nil:
 		fmt.Fprintln(os.Stderr, "tsoidc:", err)
 		os.Exit(2)
+	case opts.version:
+		fmt.Println(version)
+		os.Exit(0)
 	case opts.check:
 		fmt.Printf("ok: %d endpoint(s), config %s\n", len(cfg.endpoints()), configVersion(cfg))
 		os.Exit(0)
@@ -90,7 +96,7 @@ func run(ctx context.Context, cfg Config, reload func() (Config, error), log *sl
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+healthPath, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"ok": true, "nodes": pool.Nodes(), "config": s.version()})
+		json.NewEncoder(w).Encode(map[string]any{"ok": true, "version": version, "nodes": pool.Nodes(), "config": s.version()})
 	})
 	mux.Handle("/", s)
 
@@ -106,7 +112,7 @@ func run(ctx context.Context, cfg Config, reload func() (Config, error), log *sl
 		srv.Shutdown(shutdown)
 	}()
 
-	log.Info("listening", "addr", cfg.Listen, "config", s.version())
+	log.Info("listening", "addr", cfg.Listen, "version", version, "config", s.version())
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}

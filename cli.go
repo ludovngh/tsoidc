@@ -37,12 +37,14 @@ type cliFlags struct {
 	tags      stringList
 	logJSON   bool
 	check     bool
+	version   bool
 }
 
 // options are the command line's choices about how to run, as opposed to what to serve.
 type options struct {
 	logJSON bool
 	check   bool // validate and exit; see parseArgs
+	version bool
 }
 
 // parseArgs turns the command line and environment into a validated Config.
@@ -65,6 +67,10 @@ func parseArgs(args []string, getenv func(string) string, stderr io.Writer) (Con
 	}
 	if first.NArg() > 0 {
 		return Config{}, options{}, fmt.Errorf("unexpected argument %q", first.Arg(0))
+	}
+
+	if cli.version {
+		return Config{}, options{version: true}, nil
 	}
 
 	cfg := defaultConfig()
@@ -111,6 +117,7 @@ func newFlagSet(cfg *Config, out io.Writer) (*flag.FlagSet, *cliFlags) {
 	fs.DurationVar(&cfg.IdleTimeout, "idle-timeout", cfg.IdleTimeout, "close a node unused for this long")
 	fs.BoolVar(&cli.logJSON, "log-json", false, "log as JSON")
 	fs.BoolVar(&cli.check, "check", false, "validate the config, print its hash, and exit")
+	fs.BoolVar(&cli.version, "version", false, "print the version and exit")
 	return fs, cli
 }
 
