@@ -220,6 +220,33 @@ is the perimeter.
 
 [oauth2-proxy]: https://oauth2-proxy.github.io/oauth2-proxy/
 
+## Web agents and MCP
+
+An MCP server on your tailnet is an upstream like any other, so an MCP **client** that
+already holds a token reaches it through tsoidc with nothing extra — one running in CI, on
+a platform that mints OIDC tokens for its workloads, or behind your own IdP.
+
+A **web agent** — claude.ai, ChatGPT connectors and the like — arrives with no token, and
+obtains one by following the [MCP authorization specification][mcp-auth]: the server
+answers an unauthenticated request with `WWW-Authenticate: Bearer
+resource_metadata="…/.well-known/oauth-protected-resource"`, the client reads that
+document to find an authorization server, registers itself there, and runs an OAuth 2.1
+authorization-code flow for a token scoped to the server it is calling. tsoidc is not the
+other side of that flow. It verifies tokens and does not mint them: no authorization or
+token endpoint, no client registration, no protected-resource metadata, and its challenge
+to a caller with no token is `Bearer realm="tsoidc"`, which names no document to follow.
+
+**So you cannot put a web agent in front of your own MCP server with tsoidc alone.** That
+is a limit, not a missing flag. Closing it takes an authorization server *ahead* of
+tsoidc — one that handles the agent's discovery, registration and consent, mints its own
+tokens, and appears to tsoidc as one more entry in `issuers:`, pinned by a rule like any
+other. Run your own and tsoidc needs no changes. tsoidc itself will not grow one: by the
+owner decision recorded in [CLAUDE.md](CLAUDE.md) under *Open source first*, the OAuth
+2.1 front door belongs to the hosted product, where it is still being built and is not
+available yet.
+
+[mcp-auth]: https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization
+
 ## Troubleshooting
 
 | Symptom | Cause |
@@ -237,6 +264,9 @@ is the perimeter.
   has to log a node in themselves.
 - **Authorization.** tsoidc picks an identity; the tailnet grants and the upstream decide
   what it may do.
+- **Mint tokens.** It is not an OAuth 2.1 authorization server, so a caller that does not
+  already have a token cannot get one from it — see [Web agents and
+  MCP](#web-agents-and-mcp).
 
 Why it is shaped this way, and the security model: [ARCHITECTURE.md](ARCHITECTURE.md).
 
