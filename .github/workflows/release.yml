@@ -59,7 +59,7 @@ jobs:
           cache-to: type=gha,mode=max
 
       - if: env.PUSH == 'true'
-        uses: sigstore/cosign-installer@v4
+        uses: sigstore/cosign-installer@v4.1.2
 
       # Signed by digest, never by tag: a tag can be moved, a digest cannot.
       - if: env.PUSH == 'true'
