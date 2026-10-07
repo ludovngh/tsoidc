@@ -38,7 +38,7 @@ import (
 const healthPath = "/.tsoidc/healthz"
 
 func main() {
-	cfg, logJSON, err := parseArgs(os.Args[1:], os.Getenv, os.Stderr)
+	cfg, opts, err := parseArgs(os.Args[1:], os.Getenv, os.Stderr)
 	switch {
 	case errors.Is(err, flag.ErrHelp):
 		os.Exit(0)
@@ -47,9 +47,12 @@ func main() {
 	case err != nil:
 		fmt.Fprintln(os.Stderr, "tsoidc:", err)
 		os.Exit(2)
+	case opts.check:
+		fmt.Printf("ok: %d endpoint(s), config %s\n", len(cfg.endpoints()), configVersion(cfg))
+		os.Exit(0)
 	}
 
-	log := newLogger(logJSON)
+	log := newLogger(opts.logJSON)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 

@@ -17,6 +17,7 @@ Usage:
       --allow repository_owner=acme --tag tag:ci
 
   tsoidc --config tsoidc.yaml    # several issuers or rules
+  tsoidc --config tsoidc.yaml --check   # validate, print the config hash, exit
 
 TS_AUTHKEY is an OAuth client secret (any number of tag sets) or a tagged
 auth key (one tag set). Flags override the config file.
@@ -35,6 +36,13 @@ type cliFlags struct {
 	allow     stringList
 	tags      stringList
 	logJSON   bool
+	check     bool
+}
+
+// options are the command line's choices about how to run, as opposed to what to serve.
+type options struct {
+	logJSON bool
+	check   bool // validate and exit; see parseArgs
 }
 
 // parseArgs turns the command line and environment into a validated Config.
@@ -42,35 +50,43 @@ type cliFlags struct {
 // It parses twice: the first pass only finds --config, so the second can bind every
 // flag on top of the file's values. A flag that is set overrides the file; one that is
 // not leaves the file's value (or the default) alone.
-func parseArgs(args []string, getenv func(string) string, stderr io.Writer) (Config, bool, error) {
+//
+// With --check and no credential in the environment, the checks that need one are
+// skipped, so a config can be linted where the secret is not available. Serving always
+// requires it.
+func parseArgs(args []string, getenv func(string) string, stderr io.Writer) (Config, options, error) {
 	scratch := defaultConfig()
 	first, cli := newFlagSet(&scratch, stderr)
 	if err := first.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			return Config{}, false, err
+			return Config{}, options{}, err
 		}
-		return Config{}, false, errUsage
+		return Config{}, options{}, errUsage
 	}
 	if first.NArg() > 0 {
-		return Config{}, false, fmt.Errorf("unexpected argument %q", first.Arg(0))
+		return Config{}, options{}, fmt.Errorf("unexpected argument %q", first.Arg(0))
 	}
 
 	cfg := defaultConfig()
 	if cli.config != "" {
 		if err := loadFile(cli.config, &cfg); err != nil {
-			return Config{}, false, err
+			return Config{}, options{}, err
 		}
 	}
 	second, cli := newFlagSet(&cfg, io.Discard)
 	if err := second.Parse(args); err != nil {
-		return Config{}, false, err // unreachable: same args, same flags as the first pass
+		return Config{}, options{}, err // unreachable: same args, same flags as the first pass
 	}
 	if err := cli.apply(&cfg); err != nil {
-		return Config{}, false, err
+		return Config{}, options{}, err
 	}
 
 	cfg.AuthKey = withPreauthorized(authKeyFromEnv(getenv))
-	return cfg, cli.logJSON, cfg.validate()
+	opts := options{logJSON: cli.logJSON, check: cli.check}
+	if opts.check && cfg.AuthKey == "" {
+		return cfg, opts, cfg.validateEndpoints()
+	}
+	return cfg, opts, cfg.validate()
 }
 
 func newFlagSet(cfg *Config, out io.Writer) (*flag.FlagSet, *cliFlags) {
@@ -94,6 +110,7 @@ func newFlagSet(cfg *Config, out io.Writer) (*flag.FlagSet, *cliFlags) {
 	fs.StringVar(&cfg.HostnamePrefix, "hostname-prefix", cfg.HostnamePrefix, "node name `prefix`")
 	fs.DurationVar(&cfg.IdleTimeout, "idle-timeout", cfg.IdleTimeout, "close a node unused for this long")
 	fs.BoolVar(&cli.logJSON, "log-json", false, "log as JSON")
+	fs.BoolVar(&cli.check, "check", false, "validate the config, print its hash, and exit")
 	return fs, cli
 }
 
