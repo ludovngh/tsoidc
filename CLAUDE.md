@@ -13,6 +13,13 @@ documented on its own:
 
 - Every request-path feature lands here first; the hosted version adds only a control
   plane (accounts, dashboard, hostnames, billing).
+- One carve-out, owner decision of 2026-10-07: the OAuth 2.1 front door for web agents
+  is hosted-only. It is a service *in front of* tsoidc, not a feature of tsoidc — it
+  mints tokens, and this repo only ever verifies tokens someone else minted. Nothing
+  about it lands here and nothing here bends to accommodate it: it drives a tenant's
+  tsoidc through the config file, as one more issuer. The day it needs a flag, an
+  endpoint or a branch inside this repo is the day the line moved again — stop and raise
+  it rather than writing it.
 - The hosted control plane drives tsoidc only through what a self-hoster has: the config
   file, the environment and signals. No hosted-only flags, endpoints or code paths.
 - One command with a handful of flags still gets someone from zero to a working bridge.
