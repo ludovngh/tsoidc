@@ -245,13 +245,17 @@ func (r Rule) pinsSharedIssuers(issuers []IssuerConfig) error {
 }
 
 func (r Rule) canMatchIssuer(iss string) bool {
-	allowed, constrained := r.Claims["iss"]
+	allowed, constrained := r.values("iss")
 	return !constrained || matchOne(iss, allowed) || matchOne(iss+"/", allowed)
 }
 
+// pinsExactly is single-segment only, via Rule.values. A nested path ending in
+// "repository" is not GitHub's customer pin: it names a member of some other object the
+// issuer may not control, and accepting it would let a rule claim to be pinned while
+// matching every GitHub repository.
 func (r Rule) pinsExactly(claim string) bool {
-	vals := r.Claims[claim]
-	return len(vals) > 0 && !slices.ContainsFunc(vals, func(v string) bool { return strings.HasSuffix(v, "*") })
+	vals, ok := r.values(claim)
+	return ok && len(vals) > 0 && !slices.ContainsFunc(vals, func(v string) bool { return strings.HasSuffix(v, "*") })
 }
 
 func distinctTagSets(endpoints []Endpoint) map[string]bool {
