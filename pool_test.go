@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,19 +28,19 @@ type fakeNodes struct {
 	closeGate chan struct{} // Close blocks until this is closed
 }
 
-func (f *fakeNodes) join(_ context.Context, tags []string) (http.Handler, io.Closer, error) {
+func (f *fakeNodes) join(_ context.Context, tags []string) (http.RoundTripper, io.Closer, error) {
 	f.joins.Add(1)
 	if f.joinErr != nil {
 		return nil, nil, f.joinErr
 	}
-	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	rt := roundTripperFunc(func(*http.Request) (*http.Response, error) {
 		if f.serving != nil {
 			f.serving <- struct{}{}
 			<-f.unblock
 		}
-		io.WriteString(w, tagKey(tags))
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(tagKey(tags)))}, nil
 	})
-	return h, closerFunc(func() error {
+	return rt, closerFunc(func() error {
 		if f.closeGate != nil {
 			<-f.closeGate
 		}
@@ -52,6 +53,15 @@ type closerFunc func() error
 
 func (c closerFunc) Close() error { return c() }
 
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// viaTestUpstream proxies through a node's transport the way an endpoint does.
+func viaTestUpstream(t http.RoundTripper) http.Handler {
+	return newReverseProxy(&url.URL{Scheme: "http", Host: "upstream.test"}, false, t, discard)
+}
+
 func newTestPool(f *fakeNodes) *Pool {
 	return newPool(time.Minute, slog.New(slog.NewTextHandler(io.Discard, nil)), f.join)
 }
@@ -59,7 +69,7 @@ func newTestPool(f *fakeNodes) *Pool {
 func serve(t *testing.T, p *Pool, tags ...string) (string, error) {
 	t.Helper()
 	w := httptest.NewRecorder()
-	err := p.Serve(w, httptest.NewRequest(http.MethodGet, "/", nil), tags)
+	err := p.Serve(w, httptest.NewRequest(http.MethodGet, "/", nil), tags, viaTestUpstream)
 	return w.Body.String(), err
 }
 
@@ -213,7 +223,7 @@ func TestPoolClose(t *testing.T) {
 func TestPoolCallerGivesUpWaitingForBringUp(t *testing.T) {
 	gate := make(chan struct{})
 	p := newPool(time.Minute, slog.New(slog.NewTextHandler(io.Discard, nil)),
-		func(ctx context.Context, tags []string) (http.Handler, io.Closer, error) {
+		func(ctx context.Context, tags []string) (http.RoundTripper, io.Closer, error) {
 			<-gate
 			return nil, nil, errors.New("never mind")
 		})
@@ -222,7 +232,7 @@ func TestPoolCallerGivesUpWaitingForBringUp(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	r := httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx)
-	if err := p.Serve(httptest.NewRecorder(), r, []string{"tag:a"}); !errors.Is(err, context.Canceled) {
+	if err := p.Serve(httptest.NewRecorder(), r, []string{"tag:a"}, viaTestUpstream); !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
 }

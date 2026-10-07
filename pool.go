@@ -29,18 +29,18 @@ type Pool struct {
 	closed  bool
 }
 
-// joinFunc brings up a node wearing tags, returning the handler that proxies through it
-// and what shuts it down. joinTailnet is the real one; tests substitute a fake.
-type joinFunc func(ctx context.Context, tags []string) (http.Handler, io.Closer, error)
+// joinFunc brings up a node wearing tags, returning its transport and what shuts it
+// down. joinTailnet is the real one; tests substitute a fake.
+type joinFunc func(ctx context.Context, tags []string) (http.RoundTripper, io.Closer, error)
 
 type node struct {
 	tags  []string
 	prev  chan struct{} // closed once the previous node for these tags has shut down; nil if none
-	ready chan struct{} // closed once proxy and closer, or err, are set
+	ready chan struct{} // closed once transport and closer, or err, are set
 
-	proxy  http.Handler
-	closer io.Closer // set under Pool.mu, and only while the pool is open
-	err    error
+	transport http.RoundTripper
+	closer    io.Closer // set under Pool.mu, and only while the pool is open
+	err       error
 
 	// Guarded by Pool.mu.
 	inFlight int
@@ -64,10 +64,11 @@ func newPool(idleTimeout time.Duration, log *slog.Logger, join joinFunc) *Pool {
 	}
 }
 
-// Serve proxies r from the node wearing tags, bringing it up on first use. Concurrent
-// callers for the same tags wait on one bring-up rather than racing to register
-// duplicate nodes. An error means nothing has been written to w.
-func (p *Pool) Serve(w http.ResponseWriter, r *http.Request, tags []string) error {
+// Serve proxies r from the node wearing tags, through the handler via builds on that
+// node's transport, bringing the node up on first use. Concurrent callers for the same
+// tags wait on one bring-up rather than racing to register duplicate nodes. An error
+// means nothing has been written to w.
+func (p *Pool) Serve(w http.ResponseWriter, r *http.Request, tags []string, via func(http.RoundTripper) http.Handler) error {
 	n, err := p.acquire(tags)
 	if err != nil {
 		return err
@@ -82,7 +83,7 @@ func (p *Pool) Serve(w http.ResponseWriter, r *http.Request, tags []string) erro
 	if n.err != nil {
 		return n.err
 	}
-	n.proxy.ServeHTTP(w, r)
+	via(n.transport).ServeHTTP(w, r)
 	return nil
 }
 
@@ -129,7 +130,7 @@ func (p *Pool) bringUp(n *node, key string) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	proxy, closer, err := p.join(ctx, n.tags)
+	transport, closer, err := p.join(ctx, n.tags)
 	if err != nil {
 		n.err = err
 		p.drop(key, n)
@@ -141,7 +142,7 @@ func (p *Pool) bringUp(n *node, key string) {
 	p.mu.Lock()
 	closed := p.closed
 	if !closed {
-		n.proxy, n.closer = proxy, closer
+		n.transport, n.closer = transport, closer
 	}
 	p.mu.Unlock()
 	if closed {

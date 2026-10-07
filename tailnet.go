@@ -23,7 +23,7 @@ import (
 // almost always the tailnet policy: the tag has no tagOwners entry, or the OAuth client
 // is not allowed to apply it. The error carries Tailscale's own message.
 func joinTailnet(cfg Config, log *slog.Logger) joinFunc {
-	return func(ctx context.Context, tags []string) (http.Handler, io.Closer, error) {
+	return func(ctx context.Context, tags []string) (http.RoundTripper, io.Closer, error) {
 		hostname := nodeHostname(cfg.HostnamePrefix, tags)
 		srv := &tsnet.Server{
 			Hostname: hostname,
@@ -47,14 +47,29 @@ func joinTailnet(cfg Config, log *slog.Logger) joinFunc {
 			return nil, nil, fmt.Errorf("join tailnet as %v: %w", tags, err)
 		}
 		log.Info("node up", "node", hostname, "tags", strings.Join(tags, ","), "ip", firstIP(st.TailscaleIPs))
-		return newReverseProxy(cfg.upstreamURL, cfg.PassAuthorization, srv.Dial, log), srv, nil
+		return newTransport(srv.Dial), srv, nil
 	}
 }
 
-// newReverseProxy builds the proxy for one node. The transport is per-node and must
-// stay that way: its dialer IS the identity, so a shared transport would pool
-// connections across identities and hand one caller another's node.
-func newReverseProxy(upstream *url.URL, passAuthorization bool, dial func(ctx context.Context, network, addr string) (net.Conn, error), log *slog.Logger) *httputil.ReverseProxy {
+// newTransport is a node's one transport. It must stay per node: its dialer IS the
+// identity, so a shared transport would pool connections across identities and hand one
+// caller another's node.
+func newTransport(dial func(ctx context.Context, network, addr string) (net.Conn, error)) *http.Transport {
+	return &http.Transport{
+		DialContext:         dial,
+		IdleConnTimeout:     90 * time.Second,
+		TLSHandshakeTimeout: 10 * time.Second,
+	}
+}
+
+// proxy sends this endpoint's requests out through a node's transport.
+func (ep Endpoint) proxy(log *slog.Logger) func(http.RoundTripper) http.Handler {
+	return func(transport http.RoundTripper) http.Handler {
+		return newReverseProxy(ep.upstreamURL, ep.PassAuthorization, transport, log)
+	}
+}
+
+func newReverseProxy(upstream *url.URL, passAuthorization bool, transport http.RoundTripper, log *slog.Logger) *httputil.ReverseProxy {
 	return &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(upstream)
@@ -71,11 +86,7 @@ func newReverseProxy(upstream *url.URL, passAuthorization bool, dial func(ctx co
 				r.Out.Header.Del(h)
 			}
 		},
-		Transport: &http.Transport{
-			DialContext:         dial,
-			IdleConnTimeout:     90 * time.Second,
-			TLSHandshakeTimeout: 10 * time.Second,
-		},
+		Transport: transport,
 		// Stream responses through as they arrive. SSE and other long-lived streams look
 		// like a hang with the default buffering, and they are most of what this carries.
 		FlushInterval: -1,

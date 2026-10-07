@@ -13,22 +13,47 @@ issuers:
 # First match wins. No match is a deny — there is no default identity.
 # Every tag here must be owned in the tailnet policy (tagOwners) and applicable
 # by the OAuth client, or the first request for it fails with a 502.
+#
+# GitHub signs tokens for every repository on GitHub, so a rule that could match
+# its tokens must pin the owner (or the repository) to exact values. The same goes
+# for the other shared issuers: GitLab.com, Google, Buildkite, Terraform Cloud.
 rules:
   - name: engineering
     claims:
+      iss: [https://idp.example.com] # keeps this rule away from GitHub's tokens
       groups: [engineering] # list claims and scalar claims both work
     tags: [tag:tsoidc-eng]
 
   - name: ci
     claims:
-      iss: [https://token.actions.githubusercontent.com]
-      sub: ["repo:acme/*"] # trailing * is a prefix match
+      repository_owner_id: ["1234567"] # the org's numeric id survives a rename
+      ref: ["refs/heads/main", "refs/tags/*"] # trailing * is a prefix match
     tags: [tag:tsoidc-ci]
 
   - name: data-agent
     claims:
+      iss: [https://idp.example.com]
       azp: [data-agent] # a service account's client id
     tags: [tag:tsoidc-agent, tag:tsoidc-data]
+
+# Several upstreams from one process: replace upstream, issuers and rules above
+# with a list of endpoints, each answering on its own Host. A request for any
+# other Host gets a 404.
+#
+# endpoints:
+#   - host: grafana.example.com
+#     upstream: http://grafana.example-tailnet.ts.net
+#     issuers:
+#       - issuer: https://token.actions.githubusercontent.com
+#         audiences: [https://grafana.example.com] # the endpoint's own URL
+#     rules:
+#       - name: ci
+#         claims: { repository_owner_id: ["1234567"] }
+#         tags: [tag:tsoidc-ci]
+#   - host: api.example.com
+#     upstream: http://internal-api.example-tailnet.ts.net
+#     issuers: [...]
+#     rules: [...]
 
 # Defaults:
 # listen: localhost:8080
