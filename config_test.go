@@ -7,6 +7,7 @@ import (
 
 func TestPinsSharedIssuers(t *testing.T) {
 	const github = "https://token.actions.githubusercontent.com"
+	const anthropic = "https://identity.anthropic.com/agents"
 	const idp = "https://idp.example.com"
 	issuers := func(urls ...string) []IssuerConfig {
 		out := make([]IssuerConfig, len(urls))
@@ -36,6 +37,10 @@ func TestPinsSharedIssuers(t *testing.T) {
 		{"google, service account pinned", issuers("https://accounts.google.com"), map[string][]string{"email": {"ci@acme.iam.gserviceaccount.com"}}, true},
 		{"google, workspace by prefix", issuers("https://accounts.google.com"), map[string][]string{"hd": {"acme*"}}, false},
 		{"gitlab, project path pinned", issuers("https://gitlab.com"), map[string][]string{"project_path": {"acme/api"}}, true},
+		{"anthropic, tenant pinned", issuers(anthropic), map[string][]string{"iss": {anthropic}, "tenant": {"org_01Hx"}}, true},
+		{"anthropic, channel but no tenant", issuers(anthropic), map[string][]string{"iss": {anthropic}, "slack_channel_id": {"C01MZ4KVNXRT"}}, false},
+		{"anthropic, tenant by prefix", issuers(anthropic), map[string][]string{"tenant": {"org_*"}}, false},
+		{"anthropic, subject prefix carries the org but is not a pin", issuers(anthropic), map[string][]string{"sub": {"wimse://identity.anthropic.com/org/org_01Hx/agent/*"}}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := Rule{Claims: tc.claims, Tags: []string{"tag:x"}}.pinsSharedIssuers(tc.issuers)

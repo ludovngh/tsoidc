@@ -16,7 +16,8 @@ issuers:
 #
 # GitHub signs tokens for every repository on GitHub, so a rule that could match
 # its tokens must pin the owner (or the repository) to exact values. The same goes
-# for the other shared issuers: GitLab.com, Google, Buildkite, Terraform Cloud.
+# for the other shared issuers: GitLab.com, Google, Buildkite, Terraform Cloud, and
+# Anthropic, whose one agent issuer signs for every Claude Tag org — pin tenant.
 rules:
   - name: engineering
     claims:

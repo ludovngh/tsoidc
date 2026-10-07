@@ -62,11 +62,13 @@ A rule says *which tokens* borrow *which tags*. On the command line you get one 
 - `*` is allowed only at the **end** of a value, as a prefix match: `ref=refs/tags/*`.
 - A token that matches no rule gets **403**. There is no default identity.
 - Some issuers sign tokens for everyone on their platform: GitHub Actions, GitLab.com,
-  Google, Buildkite and Terraform Cloud. A rule that could match their tokens must pin
-  the claim naming *you* to exact values — `repository_owner` or `repository_owner_id`
-  for GitHub, `namespace_path` or `project_path` for GitLab, `email` or `hd` for Google
-  — or tsoidc refuses to start. Prefer the numeric `_id` claims: names can be
-  re-registered by someone else.
+  Google, Buildkite, Terraform Cloud and Anthropic. A rule that could match their tokens
+  must pin the claim naming *you* to exact values — `repository_owner` or
+  `repository_owner_id` for GitHub, `namespace_path` or `project_path` for GitLab,
+  `email` or `hd` for Google, `tenant` for Anthropic — or tsoidc refuses to start. Prefer
+  the numeric `_id` claims: names can be re-registered by someone else. The audience is
+  not a substitute: a platform that lets any of its customers name your address as their
+  gateway will issue them a token with your `aud`.
 
 For several rules or issuers, use a file — same keys as the flags, and flags override it.
 See [`tsoidc.example.yaml`](tsoidc.example.yaml):
