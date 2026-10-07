@@ -89,12 +89,16 @@ func TestPinsSharedIssuers(t *testing.T) {
 		{"devin, org pinned", issuers("https://app.devin.ai"), map[string][]string{"org_id": {"a67b8de8"}}, true},
 		{"deno, nothing pinned", issuers("https://oidc.deno.com"), map[string][]string{"app_slug": {"astro-app"}}, false},
 		{"deno, org pinned", issuers("https://oidc.deno.com"), map[string][]string{"org_id": {"729adb8f"}}, true},
+		// Deno's and Vercel's own docs say the claims follow a rename, so a released slug
+		// re-registered by someone else would match a rule that pinned it.
+		{"deno, org slug is not a pin", issuers("https://oidc.deno.com"), map[string][]string{"org_slug": {"deno"}}, false},
 		{"modal, nothing pinned", issuers("https://oidc.modal.com"), map[string][]string{"app_name": {"etl"}}, false},
 		{"modal, workspace pinned", issuers("https://oidc.modal.com"), map[string][]string{"workspace_id": {"ac-12345abcd"}}, true},
 		{"e2b, subject prefix only", issuers("https://id.e2b.dev"), map[string][]string{"sub": {"spiffe://id.e2b.dev/p_1/*"}}, false},
 		{"e2b, project pinned", issuers("https://id.e2b.dev"), map[string][]string{"project_id": {"p_1"}}, true},
 		{"vercel global, nothing pinned", issuers("https://oidc.vercel.com"), map[string][]string{"environment": {"production"}}, false},
 		{"vercel global, owner pinned", issuers("https://oidc.vercel.com"), map[string][]string{"owner_id": {"team_7Gw5"}}, true},
+		{"vercel global, owner slug is not a pin", issuers("https://oidc.vercel.com"), map[string][]string{"owner": {"acme"}}, false},
 		// Team issuer mode names the team in the issuer, so that issuer is not shared.
 		{"vercel team mode is its own issuer", issuers("https://oidc.vercel.com/acme"), map[string][]string{"environment": {"production"}}, true},
 	} {

@@ -147,10 +147,10 @@ could match one of them without pinning one of its claims:
 | Claude Tag federated agent access | `https://identity.anthropic.com/agents` | `tenant`, `sub` |
 | Cursor cloud agents | `https://api.cursor.com` | `team_id` |
 | Devin | `https://app.devin.ai` | `org_id` |
-| Deno Deploy | `https://oidc.deno.com` | `org_id`, `org_slug` |
+| Deno Deploy | `https://oidc.deno.com` | `org_id` |
 | Modal | `https://oidc.modal.com` | `workspace_id` |
 | E2B | `https://id.e2b.dev` | `project_id` |
-| Vercel (global issuer mode) | `https://oidc.vercel.com` | `owner_id`, `owner` |
+| Vercel (global issuer mode) | `https://oidc.vercel.com` | `owner_id` |
 
 - The pin must be **exact values**. A trailing `*` is a prefix, and the prefix one
   segment shorter is the whole platform, so a prefix never counts as a pin. Pin
@@ -158,8 +158,10 @@ could match one of them without pinning one of its claims:
 - For Claude Tag, `tenant` is the durable pin; an exact `sub` names one agent and is
   narrower, but it breaks (closed, with a 403) when a Slack channel is deleted and
   recreated, because that mints a new agent id.
-- Prefer the `_id` claims. A name or slug can be renamed and re-registered by someone
-  else; an id cannot.
+- Prefer the `_id` claims. A rename releases a slug, and whoever registers it next
+  inherits every rule that named it: their token carries your slug and borrows your tags.
+  For Deno and Vercel, where nobody is relying on the slug yet, only the id counts as a
+  pin at all.
 - The audience is not a substitute: a platform that lets any of its customers name your
   address as their gateway will issue them a token with your `aud`.
 - A claim that is only sometimes present still works as a pin, because a rule requires

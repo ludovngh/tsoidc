@@ -86,10 +86,10 @@ var sharedIssuers = map[string][]string{
 	"https://identity.anthropic.com/agents": {"tenant", "sub"},
 	"https://api.cursor.com":                {"team_id"},
 	"https://app.devin.ai":                  {"org_id"},
-	"https://oidc.deno.com":                 {"org_id", "org_slug"},
+	"https://oidc.deno.com":                 {"org_id"},
 	"https://oidc.modal.com":                {"workspace_id"},
 	"https://id.e2b.dev":                    {"project_id"},
-	"https://oidc.vercel.com":               {"owner_id", "owner"}, // global issuer mode; team mode is per-customer
+	"https://oidc.vercel.com":               {"owner_id"}, // global issuer mode; team mode is per-customer
 }
 
 func defaultConfig() Config {
