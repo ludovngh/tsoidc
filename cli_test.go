@@ -260,3 +260,11 @@ func TestParseArgsCheck(t *testing.T) {
 		})
 	}
 }
+
+// --version answers without a config or credential, so it works on any image.
+func TestParseArgsVersion(t *testing.T) {
+	_, opts, err := parseArgs([]string{"--version"}, env(), io.Discard)
+	if err != nil || !opts.version {
+		t.Fatalf("parseArgs(--version) = %+v, %v; want the version requested and no error", opts, err)
+	}
+}

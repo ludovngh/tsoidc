@@ -177,15 +177,30 @@ Every request logs one `request` line, with `--log-json` a JSON object:
 
 ## Docker
 
+Images for `linux/amd64` and `linux/arm64` are published to `ghcr.io/ludov04/tsoidc` for
+every release tag (`v1.2.3`, also tagged `1.2.3` and `1.2`). Pin the digest the release
+lists rather than a tag:
+
 ```sh
-docker build -t tsoidc .
-docker run -e TS_AUTHKEY -p 8080:8080 tsoidc \
+docker run -e TS_AUTHKEY -p 8080:8080 ghcr.io/ludov04/tsoidc@sha256:... \
   --upstream http://grafana.your-tailnet.ts.net \
   --issuer https://idp.example.com --audience tsoidc \
   --allow groups=eng --tag tag:eng
 ```
 
-The image listens on `:8080` and keeps state in `/var/lib/tsoidc`.
+The image listens on `:8080` and keeps state in `/var/lib/tsoidc`. Each image is signed
+by the release workflow itself, with no long-lived key. Check that an image came from
+this repository's release workflow before running it:
+
+```sh
+cosign verify ghcr.io/ludov04/tsoidc@sha256:... \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp '^https://github.com/ludov04/tsoidc/.github/workflows/release.yml@refs/tags/v'
+```
+
+To build your own: `docker build --build-arg VERSION=dev -t tsoidc .`
+
+`tsoidc --version` prints the version, which `/.tsoidc/healthz` also reports.
 
 ## Behind a browser login
 
