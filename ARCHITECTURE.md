@@ -26,7 +26,10 @@ container outside it.
   Authorization: Bearer <jwt>
         │
         ▼
-  verify          auth.go    signature, iss, aud, exp; unknown issuer = 401
+  pick endpoint   main.go    by Host; unknown Host = 404
+        │
+        ▼
+  verify          auth.go    that endpoint's issuers: signature, iss, aud, exp; unknown issuer = 401
         │
         ▼
   map claims      rules.go   first match wins; no match = 403
@@ -77,6 +80,11 @@ Fail-closed choices, each of which could plausibly have gone the other way:
 
 - An issuer with no audience is rejected at startup — an unbound token is replayable.
 - A rule with no claim constraints is rejected at startup — it would match every token.
+- A rule that could match a shared issuer (GitHub Actions, GitLab.com, Google…) without
+  pinning the claim that names the customer is rejected at startup — it would admit
+  everyone else on that platform.
+- Each endpoint has its own issuers and audiences, so a token bound to one endpoint is
+  rejected at another, and an unknown `Host` is a 404 rather than a default endpoint.
 - Unknown keys in the config file are rejected — a typo in a security config is not
   silently ignored.
 - An unmapped caller gets 403, not a default identity.
@@ -92,17 +100,19 @@ Everything but the tailnet itself is tested without a network:
 - **Claim matching, config validation, flag parsing**: pure functions.
 - **Token verification** against an OIDC provider running in the test: forged issuer,
   wrong audience, expiry.
-- **The request path** with a fake verifier and pool: every status code, and that a
-  denied caller never reaches the pool.
+- **The request path** with a fake verifier and pool: every status code, the request log
+  line for each outcome, that a denied caller never reaches the pool, routing by `Host`,
+  and that a stream reaches the caller before the upstream finishes it.
+- **Reload**: a removed rule denies its callers at once; a broken config, a failed
+  discovery or a restart-only change leaves the old config in force.
 - **The proxy**: caller credentials and forwarding headers never reach the upstream.
 - **The pool** with a fake join: one node per tag set, a node serving a stream is never
   reaped, and a replacement node never starts while the one it replaces is still closing.
 
-`joinTailnet` itself, about thirty lines of `tsnet` setup, needs a real tailnet and is not
-covered. The plan is an integration test, gated on `TS_TEST_*` variables, that brings a node
-up under a disposable tag, dials a `tsnet` echo server, and asserts that the server's
-`WhoIs` of the peer reports the expected tags. That one assertion is the project's actual
-contract.
+`joinTailnet` itself needs a real tailnet. `TestTailnetIdentity`, skipped unless
+`TS_TEST_*` variables are set, brings a node up under a disposable tag, dials a `tsnet`
+echo server, and asserts that the server's `WhoIs` of the peer reports that tag. That one
+assertion is the project's actual contract.
 
 ## Not yet
 
@@ -111,7 +121,6 @@ Ideas that have been thought through but not built, roughly in order of usefulne
 - `tsoidc explain --token` — which rule matches, and why the others don't.
 - Prewarming nodes at startup, with `/.tsoidc/healthz` failing until they are up (for
   sidecars).
-- Hot reload of rules on `SIGHUP`.
 - Per-rule path allowlists.
 - Per-user identity — a node the user logs in themselves, so the upstream sees a person.
   This changes the security model above rather than extending it: such a node's scope is

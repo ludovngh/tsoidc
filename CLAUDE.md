@@ -5,6 +5,21 @@ and forwards the request from a `tsnet` node wearing exactly those tags. It is a
 identity broker: a bug here hands a caller someone else's tailnet identity. Read
 [ARCHITECTURE.md](ARCHITECTURE.md) for why it is shaped this way.
 
+## Open source first
+
+tsoidc is the self-hosted edition of a hosted product, not a stripped-down core of it.
+Whatever the hosted version needs, this repo must stay easy to use, easy to run and well
+documented on its own:
+
+- Every request-path feature lands here first; the hosted version adds only a control
+  plane (accounts, dashboard, hostnames, billing).
+- The hosted control plane drives tsoidc only through what a self-hoster has: the config
+  file, the environment and signals. No hosted-only flags, endpoints or code paths.
+- One command with a handful of flags still gets someone from zero to a working bridge.
+  A new feature is optional, has a safe default, and must not lengthen the quick start.
+- A feature is not done until `README.md` explains it to someone who has never heard of
+  the hosted version.
+
 ## Commands
 
 ```sh
@@ -12,6 +27,7 @@ go build ./...
 go vet ./...
 go test -race ./...
 gofmt -l .        # must print nothing
+TS_TEST_AUTHKEY=… TS_TEST_TAG=tag:… go test -run TestTailnetIdentity ./...   # real tailnet
 ```
 
 ## Layout
@@ -26,7 +42,7 @@ One `package main`, deliberately flat until someone needs to embed it.
 | `rules.go` | claims → tags (pure) |
 | `pool.go` | one node per tag set: bring-up, in-flight counting, idle reaping |
 | `tailnet.go` | joining with `tsnet`, and the per-node reverse proxy |
-| `main.go` | HTTP server and the request path |
+| `main.go` | HTTP server, reload, routing by `Host`, and the request path |
 
 ## Invariants
 
@@ -36,10 +52,12 @@ tests pass.
 1. **One `http.Transport` per node, never shared.** The dialer is the identity; a
    shared transport pools connections across identities.
 2. **Pool key is the sorted tag set** (`tagKey`). Different tag sets never share a node.
-3. **No match is a deny.** No default rule, no fallback identity, no "allow if no rules".
+3. **No match is a deny.** No default rule, no fallback identity, no "allow if no rules",
+   no fallback endpoint for an unknown `Host`.
 4. **Tags are a closed set from config.** Never derived from a claim, header or path.
-5. **Fail closed at startup:** an issuer with no audience, a rule with no claims, an
-   unknown config key and a malformed tag are all errors.
+5. **Fail closed at startup:** an issuer with no audience, a rule with no claims, a rule
+   that can match a shared issuer without pinning its customer claim, an unknown config
+   key and a malformed tag are all errors.
 6. **The unverified `iss` only selects a verifier.** Every claim used for a decision comes
    from a token whose signature, issuer, audience and expiry were checked.
 7. **Upstream gets no caller credentials or forwarding headers:** `Authorization` is

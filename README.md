@@ -59,8 +59,14 @@ A rule says *which tokens* borrow *which tags*. On the command line you get one 
 - Different claims are **ANDed**; values of the same claim are **ORed**. The rule above
   is `(groups ∋ eng OR groups ∋ ops) AND email_verified = true`.
 - Scalar claims (`sub`) and list claims (`groups`) both work.
-- `*` is allowed only at the **end** of a value, as a prefix match: `sub=repo:acme/*`.
+- `*` is allowed only at the **end** of a value, as a prefix match: `ref=refs/tags/*`.
 - A token that matches no rule gets **403**. There is no default identity.
+- Some issuers sign tokens for everyone on their platform: GitHub Actions, GitLab.com,
+  Google, Buildkite and Terraform Cloud. A rule that could match their tokens must pin
+  the claim naming *you* to exact values — `repository_owner` or `repository_owner_id`
+  for GitHub, `namespace_path` or `project_path` for GitLab, `email` or `hd` for Google
+  — or tsoidc refuses to start. Prefer the numeric `_id` claims: names can be
+  re-registered by someone else.
 
 For several rules or issuers, use a file — same keys as the flags, and flags override it.
 See [`tsoidc.example.yaml`](tsoidc.example.yaml):
@@ -75,7 +81,7 @@ rules:                                # first match wins
     claims: { groups: [engineering] }
     tags: [tag:tsoidc-eng]
   - name: ci
-    claims: { sub: ["repo:acme/*"] }
+    claims: { repository_owner_id: ["1234567"] }
     tags: [tag:tsoidc-ci]
 ```
 
@@ -87,6 +93,32 @@ Tags are always written out, never templated from a claim (`tag:user-{{.email}}`
 tailnet policy has to own a tag before it can be applied, and a claim the issuer controls
 should not get to ask for privileges. Every identity tsoidc can borrow is visible in one
 place.
+
+## Several upstreams
+
+One process can front several services, each on its own hostname. Replace `upstream`,
+`issuers` and `rules` with a list of `endpoints`:
+
+```yaml
+endpoints:
+  - host: grafana.example.com
+    upstream: http://grafana.your-tailnet.ts.net
+    issuers:
+      - issuer: https://token.actions.githubusercontent.com
+        audiences: [https://grafana.example.com]
+    rules:
+      - name: ci
+        claims: { repository_owner_id: ["1234567"] }
+        tags: [tag:tsoidc-ci]
+  - host: api.example.com
+    upstream: http://internal-api.your-tailnet.ts.net
+    # issuers and rules for this endpoint
+```
+
+A request goes to the endpoint whose `host` matches its `Host` header; any other host
+gets **404**. Each endpoint has its own issuers, so use the endpoint's own URL as the
+audience: a token minted for one endpoint is then useless at another. Endpoints whose
+rules map to the same tags share one tailnet node.
 
 ## Credentials
 
@@ -114,8 +146,31 @@ flag or the file. It is either:
 | `--hostname-prefix` | `tsoidc` | Nodes are named `<prefix>-<tags>-<hash>`. |
 | `--log-json` | off | Structured logs for production. |
 
-`GET /.tsoidc/healthz` reports liveness and the number of nodes up. Every other path is
-proxied.
+`GET /.tsoidc/healthz` reports liveness, the number of nodes up, and `config`: a short
+hash of the endpoints in force. Every other path is proxied.
+
+### Reloading
+
+`kill -HUP <pid>` re-reads the flags and config file and swaps in the new endpoints and
+rules without dropping requests in flight. If the new config is invalid, or changes
+something only a restart can (`listen`, `stateDir`, `hostnamePrefix`, `idleTimeout`, the
+Tailscale credential), the old config stays in force and the error is logged; the
+`config` hash in the health check tells you whether a reload took. Nodes for tags no
+rule uses any more close once idle.
+
+### Request log
+
+Every request logs one `request` line, with `--log-json` a JSON object:
+
+| Field | |
+|---|---|
+| `host`, `method`, `path` | what was asked for |
+| `outcome` | `proxied`, `no_token`, `invalid_token`, `no_rule` or `node_unavailable` |
+| `status` | what the caller got, the upstream's status when proxied |
+| `ms` | time to the end of the response |
+| `sub`, `iss` | from a verified token only |
+| `rule`, `tags` | the rule that matched and the identity used |
+| `err` | why a token was rejected or a node could not join — never sent to the caller |
 
 ## Docker
 
@@ -152,6 +207,8 @@ is the perimeter.
 | `502 tailnet node unavailable` | The node could not join. The log has Tailscale's own message — almost always a tag with no `tagOwners` entry, or an OAuth client not allowed to apply it. |
 | `401 invalid token` | Wrong issuer, audience, signature, or expired. The log says which. |
 | `403 no tailnet identity is mapped` | The token is valid but matches no rule. The log has its `sub` and `iss`. |
+| `404` on every path | With `endpoints`, the request's `Host` matches no endpoint's `host`. |
+| Startup fails with "signs for all of its users" | A rule could match a shared issuer's tokens without pinning your organization. Add the claim the message names, or limit the rule with `iss`. |
 
 ## What it doesn't do
 
@@ -160,7 +217,6 @@ is the perimeter.
   has to log a node in themselves.
 - **Authorization.** tsoidc picks an identity; the tailnet grants and the upstream decide
   what it may do.
-- **More than one upstream.** Run one instance per upstream.
 
 Why it is shaped this way, and the security model: [ARCHITECTURE.md](ARCHITECTURE.md).
 
@@ -170,6 +226,11 @@ Why it is shaped this way, and the security model: [ARCHITECTURE.md](ARCHITECTUR
 go test -race ./...
 go build .
 ```
+
+One test needs a real tailnet and is skipped without it: set `TS_TEST_AUTHKEY` to an
+OAuth client secret that may apply `TS_TEST_TAG`, owned in the policy and allowed to
+reach itself on port 80. It checks that a request proxied through a node arrives from a
+peer the tailnet says wears that tag.
 
 Pull requests get an automated review from Claude; ask follow-ups with `@claude` in a
 comment. The invariants it checks — and that any change must keep — are in

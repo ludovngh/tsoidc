@@ -8,26 +8,25 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
 )
 
-// Config is the whole of tsoidc's configuration. Every field can be set by a flag; a
-// file is only needed for more than one issuer or rule.
+// Config is the whole of tsoidc's configuration. Every field of a single endpoint can be
+// set by a flag; a file is only needed for more than one issuer, rule or endpoint.
 type Config struct {
-	Listen   string `yaml:"listen"`
-	Upstream string `yaml:"upstream"` // any address reachable ON the tailnet
+	Listen string `yaml:"listen"`
 
-	// PassAuthorization forwards the caller's bearer token upstream as well. Off by
-	// default: the upstream identifies the caller by tailnet peer identity, so the token
-	// is not needed there, and forwarding a credential further than it must go is how
-	// blast radius grows.
-	PassAuthorization bool `yaml:"passAuthorization"`
+	// Endpoint is the one upstream a top-level config describes. It answers on any Host.
+	Endpoint `yaml:",inline"`
 
-	Issuers []IssuerConfig `yaml:"issuers"`
-	Rules   []Rule         `yaml:"rules"`
+	// Endpoints serves several upstreams from one process, each on its own Host and with
+	// its own issuers and rules. Set this or the top-level endpoint, never both.
+	Endpoints []Endpoint `yaml:"endpoints"`
 
 	StateDir       string        `yaml:"stateDir"`       // tsnet state; disposable, the nodes are ephemeral
 	HostnamePrefix string        `yaml:"hostnamePrefix"` // node names: <prefix>-<tags>-<hash>
@@ -40,6 +39,23 @@ type Config struct {
 	//     per node with that node's tags. The only way to serve more than one tag set.
 	//   - a tagged auth key: every node wears that key's tags, so it serves one tag set.
 	AuthKey string `yaml:"-"`
+}
+
+// Endpoint is one upstream and who may reach it. Issuers belong to the endpoint, not the
+// process, so that a token's audience binds it to one endpoint and cannot be replayed at
+// another.
+type Endpoint struct {
+	Host     string `yaml:"host"`     // the request Host this endpoint answers; only under endpoints
+	Upstream string `yaml:"upstream"` // any address reachable ON the tailnet
+
+	// PassAuthorization forwards the caller's bearer token upstream as well. Off by
+	// default: the upstream identifies the caller by tailnet peer identity, so the token
+	// is not needed there, and forwarding a credential further than it must go is how
+	// blast radius grows.
+	PassAuthorization bool `yaml:"passAuthorization"`
+
+	Issuers []IssuerConfig `yaml:"issuers"`
+	Rules   []Rule         `yaml:"rules"`
 
 	upstreamURL *url.URL
 }
@@ -50,6 +66,17 @@ type Config struct {
 type IssuerConfig struct {
 	Issuer    string   `yaml:"issuer"`
 	Audiences []string `yaml:"audiences"`
+}
+
+// sharedIssuers sign tokens for every customer of their platform, mapped to the claims
+// that name the customer. A rule that can match one of these issuers must pin one of
+// those claims, or it admits the platform's other users.
+var sharedIssuers = map[string][]string{
+	"https://token.actions.githubusercontent.com": {"repository_owner_id", "repository_owner", "repository_id", "repository"},
+	"https://gitlab.com":                          {"namespace_id", "namespace_path", "project_id", "project_path"},
+	"https://accounts.google.com":                 {"sub", "email", "hd"},
+	"https://agent.buildkite.com":                 {"organization_slug"},
+	"https://app.terraform.io":                    {"terraform_organization_id", "terraform_organization_name"},
 }
 
 func defaultConfig() Config {
@@ -111,19 +138,72 @@ func withPreauthorized(key string) string {
 }
 
 func (c *Config) validate() error {
-	if c.Upstream == "" {
+	if c.Host != "" {
+		return errors.New("host only applies to an entry under endpoints")
+	}
+	if len(c.Endpoints) == 0 {
+		if err := c.Endpoint.validate(); err != nil {
+			return err
+		}
+	} else if err := c.validateEndpoints(); err != nil {
+		return err
+	}
+
+	if c.AuthKey == "" {
+		return fmt.Errorf("no Tailscale credential: set TS_AUTHKEY to an OAuth client secret (tskey-client-…) or a tagged auth key")
+	}
+	if n := len(distinctTagSets(c.endpoints())); n > 1 && !isOAuthSecret(c.AuthKey) {
+		return fmt.Errorf("a plain auth key carries fixed tags, so it cannot serve %d distinct tag sets — use an OAuth client secret", n)
+	}
+	return nil
+}
+
+func (c *Config) validateEndpoints() error {
+	if c.Upstream != "" || len(c.Issuers) > 0 || len(c.Rules) > 0 || c.PassAuthorization {
+		return errors.New("with endpoints, upstream, issuers, rules and passAuthorization go inside each endpoint")
+	}
+	seen := map[string]bool{}
+	for i := range c.Endpoints {
+		ep := &c.Endpoints[i]
+		ep.Host = strings.ToLower(ep.Host)
+		if !validHost.MatchString(ep.Host) {
+			return fmt.Errorf("endpoints[%d]: host %q is not a hostname (no scheme, port or path)", i, ep.Host)
+		}
+		if seen[ep.Host] {
+			return fmt.Errorf("endpoints[%d]: host %q is used twice", i, ep.Host)
+		}
+		seen[ep.Host] = true
+		if err := ep.validate(); err != nil {
+			return fmt.Errorf("endpoints[%d] (%s): %w", i, ep.Host, err)
+		}
+	}
+	return nil
+}
+
+var validHost = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$`)
+
+// endpoints is every endpoint this process serves.
+func (c *Config) endpoints() []Endpoint {
+	if len(c.Endpoints) > 0 {
+		return c.Endpoints
+	}
+	return []Endpoint{c.Endpoint}
+}
+
+func (ep *Endpoint) validate() error {
+	if ep.Upstream == "" {
 		return fmt.Errorf("upstream is required")
 	}
-	u, err := url.Parse(c.Upstream)
+	u, err := url.Parse(ep.Upstream)
 	if err != nil || u.Scheme == "" || u.Host == "" {
-		return fmt.Errorf("upstream %q is not an absolute URL", c.Upstream)
+		return fmt.Errorf("upstream %q is not an absolute URL", ep.Upstream)
 	}
-	c.upstreamURL = u
+	ep.upstreamURL = u
 
-	if len(c.Issuers) == 0 {
+	if len(ep.Issuers) == 0 {
 		return fmt.Errorf("at least one issuer is required")
 	}
-	for i, is := range c.Issuers {
+	for i, is := range ep.Issuers {
 		if is.Issuer == "" {
 			return fmt.Errorf("issuers[%d]: issuer is required", i)
 		}
@@ -135,28 +215,52 @@ func (c *Config) validate() error {
 		}
 	}
 
-	if len(c.Rules) == 0 {
+	if len(ep.Rules) == 0 {
 		return fmt.Errorf("at least one rule is required (no rules = nothing is reachable)")
 	}
-	for i, r := range c.Rules {
+	for i, r := range ep.Rules {
 		if err := r.validate(); err != nil {
 			return fmt.Errorf("rules[%d] (%s): %w", i, r.Name, err)
 		}
-	}
-
-	if c.AuthKey == "" {
-		return fmt.Errorf("no Tailscale credential: set TS_AUTHKEY to an OAuth client secret (tskey-client-…) or a tagged auth key")
-	}
-	if n := len(distinctTagSets(c.Rules)); n > 1 && !isOAuthSecret(c.AuthKey) {
-		return fmt.Errorf("a plain auth key carries fixed tags, so it cannot serve %d distinct tag sets — use an OAuth client secret", n)
+		if err := r.pinsSharedIssuers(ep.Issuers); err != nil {
+			return fmt.Errorf("rules[%d] (%s): %w", i, r.Name, err)
+		}
 	}
 	return nil
 }
 
-func distinctTagSets(rules []Rule) map[string]bool {
+// pinsSharedIssuers fails a rule that could match a shared issuer's tokens without
+// pinning one of the claims that name that issuer's customer to exact values.
+func (r Rule) pinsSharedIssuers(issuers []IssuerConfig) error {
+	for _, is := range issuers {
+		iss := strings.TrimSuffix(is.Issuer, "/")
+		pins, shared := sharedIssuers[iss]
+		if !shared || !r.canMatchIssuer(iss) || slices.ContainsFunc(pins, r.pinsExactly) {
+			continue
+		}
+		return fmt.Errorf("matches tokens from %s, which signs for all of its users: "+
+			"require one of %s with exact values, or limit the rule to other issuers with iss",
+			iss, strings.Join(pins, ", "))
+	}
+	return nil
+}
+
+func (r Rule) canMatchIssuer(iss string) bool {
+	allowed, constrained := r.Claims["iss"]
+	return !constrained || matchOne(iss, allowed) || matchOne(iss+"/", allowed)
+}
+
+func (r Rule) pinsExactly(claim string) bool {
+	vals := r.Claims[claim]
+	return len(vals) > 0 && !slices.ContainsFunc(vals, func(v string) bool { return strings.HasSuffix(v, "*") })
+}
+
+func distinctTagSets(endpoints []Endpoint) map[string]bool {
 	out := map[string]bool{}
-	for _, r := range rules {
-		out[tagKey(r.Tags)] = true
+	for _, ep := range endpoints {
+		for _, r := range ep.Rules {
+			out[tagKey(r.Tags)] = true
+		}
 	}
 	return out
 }

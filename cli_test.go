@@ -130,6 +130,31 @@ rules:
 			return []string{"--config", writeConfig(t, "tailscale:\n  authKey: x\n")}
 		}, oauthSecret, "field tailscale not found"},
 		{"stray argument", func(*testing.T) []string { return append(minimal, "serve") }, oauthSecret, "unexpected argument"},
+		{"unpinned rule on a shared issuer", func(*testing.T) []string {
+			return []string{"--upstream", "http://api.ts.net", "--issuer", "https://token.actions.githubusercontent.com", "--audience", "x",
+				"--allow", "sub=repo:acme/api:ref:refs/heads/main", "--tag", "tag:ci"}
+		}, oauthSecret, "signs for all of its users"},
+		{"endpoints and a top-level upstream", func(t *testing.T) []string {
+			return []string{"--config", writeConfig(t, endpointsFile(`api.example.com`, `b.example.com`)), "--upstream", "http://api.ts.net"}
+		}, oauthSecret, "go inside each endpoint"},
+		{"top-level host", func(t *testing.T) []string {
+			return []string{"--config", writeConfig(t, "host: api.example.com\n")}
+		}, oauthSecret, "host only applies"},
+		{"endpoint without host", func(t *testing.T) []string {
+			return []string{"--config", writeConfig(t, endpointsFile(`""`, `b.example.com`))}
+		}, oauthSecret, "is not a hostname"},
+		{"endpoint host with a port", func(t *testing.T) []string {
+			return []string{"--config", writeConfig(t, endpointsFile(`"api.example.com:443"`, `b.example.com`))}
+		}, oauthSecret, "is not a hostname"},
+		{"endpoint host used twice", func(t *testing.T) []string {
+			return []string{"--config", writeConfig(t, endpointsFile(`api.example.com`, `API.example.com`))}
+		}, oauthSecret, "used twice"},
+		{"invalid endpoint names itself", func(t *testing.T) []string {
+			return []string{"--config", writeConfig(t, strings.Replace(endpointsFile(`a.example.com`, `b.example.com`), "audiences: [b]", "audiences: []", 1))}
+		}, oauthSecret, "endpoints[1] (b.example.com): issuers[0]"},
+		{"plain key, tag sets across endpoints", func(t *testing.T) []string {
+			return []string{"--config", writeConfig(t, endpointsFile(`a.example.com`, `b.example.com`))}
+		}, "tskey-auth-xyz", "cannot serve 2 distinct tag sets"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, _, err := parseArgs(tc.args(t), env("TS_AUTHKEY", tc.authKey), io.Discard)
@@ -169,6 +194,35 @@ func TestWithPreauthorized(t *testing.T) {
 		if got := withPreauthorized(in); got != want {
 			t.Errorf("withPreauthorized(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// endpointsFile is a config with two endpoints on the given hosts, with different tags.
+func endpointsFile(hostA, hostB string) string {
+	return `
+endpoints:
+  - host: ` + hostA + `
+    upstream: http://a.ts.net
+    issuers: [{ issuer: "https://idp.example.com", audiences: [a] }]
+    rules: [{ name: a, claims: { sub: [a] }, tags: [tag:a] }]
+  - host: ` + hostB + `
+    upstream: http://b.ts.net
+    issuers: [{ issuer: "https://idp.example.com", audiences: [b] }]
+    rules: [{ name: b, claims: { sub: [b] }, tags: [tag:b] }]
+`
+}
+
+func TestParseArgsEndpoints(t *testing.T) {
+	cfg, _, err := parseArgs([]string{"--config", writeConfig(t, endpointsFile("A.example.com", "b.example.com"))}, env("TS_AUTHKEY", oauthSecret), io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eps := cfg.endpoints()
+	if len(eps) != 2 || eps[0].Host != "a.example.com" || eps[1].Host != "b.example.com" {
+		t.Fatalf("endpoints = %+v, want hosts a.example.com and b.example.com, lowercased", eps)
+	}
+	if eps[1].upstreamURL == nil || eps[1].upstreamURL.Host != "b.ts.net" {
+		t.Errorf("endpoint b upstream = %v, want b.ts.net", eps[1].upstreamURL)
 	}
 }
 
