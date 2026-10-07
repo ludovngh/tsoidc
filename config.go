@@ -77,9 +77,19 @@ var sharedIssuers = map[string][]string{
 	"https://accounts.google.com":                 {"sub", "email", "hd"},
 	"https://agent.buildkite.com":                 {"organization_slug"},
 	"https://app.terraform.io":                    {"terraform_organization_id", "terraform_organization_name"},
+
+	// Agent and sandbox platforms. Each signs for every organization on its platform,
+	// so a rule that does not pin the organization admits all of them.
+	//
 	// Anthropic does not verify that the admin registering a gateway address owns it, so
 	// another organization can point its agents at your host and get a valid aud.
-	"https://identity.anthropic.com/agents": {"tenant"},
+	"https://identity.anthropic.com/agents": {"tenant", "sub"},
+	"https://api.cursor.com":                {"team_id"},
+	"https://app.devin.ai":                  {"org_id"},
+	"https://oidc.deno.com":                 {"org_id", "org_slug"},
+	"https://oidc.modal.com":                {"workspace_id"},
+	"https://id.e2b.dev":                    {"project_id"},
+	"https://oidc.vercel.com":               {"owner_id", "owner"}, // global issuer mode; team mode is per-customer
 }
 
 func defaultConfig() Config {

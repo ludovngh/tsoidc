@@ -61,14 +61,9 @@ A rule says *which tokens* borrow *which tags*. On the command line you get one 
 - Scalar claims (`sub`) and list claims (`groups`) both work.
 - `*` is allowed only at the **end** of a value, as a prefix match: `ref=refs/tags/*`.
 - A token that matches no rule gets **403**. There is no default identity.
-- Some issuers sign tokens for everyone on their platform: GitHub Actions, GitLab.com,
-  Google, Buildkite, Terraform Cloud and Anthropic. A rule that could match their tokens
-  must pin the claim naming *you* to exact values — `repository_owner` or
-  `repository_owner_id` for GitHub, `namespace_path` or `project_path` for GitLab,
-  `email` or `hd` for Google, `tenant` for Anthropic — or tsoidc refuses to start. Prefer
-  the numeric `_id` claims: names can be re-registered by someone else. The audience is
-  not a substitute: a platform that lets any of its customers name your address as their
-  gateway will issue them a token with your `aud`.
+- Some issuers sign tokens for everyone on their platform. A rule that could match one
+  of those must pin the claim naming *you*, or tsoidc refuses to start — see
+  [Shared issuers](#shared-issuers).
 
 For several rules or issuers, use a file — same keys as the flags, and flags override it.
 See [`tsoidc.example.yaml`](tsoidc.example.yaml):
@@ -134,6 +129,51 @@ Tags are always written out, never templated from a claim (`tag:user-{{.email}}`
 tailnet policy has to own a tag before it can be applied, and a claim the issuer controls
 should not get to ask for privileges. Every identity tsoidc can borrow is visible in one
 place.
+
+## Shared issuers
+
+One issuer per platform signs for every customer of that platform, so a valid signature,
+issuer, audience and expiry still leave "whose token is this?" open. Only a claim naming
+your organization answers it. tsoidc knows these issuers and will not start if a rule
+could match one of them without pinning one of its claims:
+
+| Platform | Issuer | Pin one of |
+|---|---|---|
+| GitHub Actions | `https://token.actions.githubusercontent.com` | `repository_owner_id`, `repository_owner`, `repository_id`, `repository` |
+| GitLab.com | `https://gitlab.com` | `namespace_id`, `namespace_path`, `project_id`, `project_path` |
+| Google | `https://accounts.google.com` | `sub`, `email`, `hd` |
+| Buildkite | `https://agent.buildkite.com` | `organization_slug` |
+| Terraform Cloud | `https://app.terraform.io` | `terraform_organization_id`, `terraform_organization_name` |
+| Claude Tag federated agent access | `https://identity.anthropic.com/agents` | `tenant`, `sub` |
+| Cursor cloud agents | `https://api.cursor.com` | `team_id` |
+| Devin | `https://app.devin.ai` | `org_id` |
+| Deno Deploy | `https://oidc.deno.com` | `org_id`, `org_slug` |
+| Modal | `https://oidc.modal.com` | `workspace_id` |
+| E2B | `https://id.e2b.dev` | `project_id` |
+| Vercel (global issuer mode) | `https://oidc.vercel.com` | `owner_id`, `owner` |
+
+- The pin must be **exact values**. A trailing `*` is a prefix, and the prefix one
+  segment shorter is the whole platform, so a prefix never counts as a pin. Pin
+  `tenant: [org_…]` rather than a `sub` prefix for Claude Tag, for example.
+- For Claude Tag, `tenant` is the durable pin; an exact `sub` names one agent and is
+  narrower, but it breaks (closed, with a 403) when a Slack channel is deleted and
+  recreated, because that mints a new agent id.
+- Prefer the `_id` claims. A name or slug can be renamed and re-registered by someone
+  else; an id cannot.
+- The audience is not a substitute: a platform that lets any of its customers name your
+  address as their gateway will issue them a token with your `aud`.
+- A claim that is only sometimes present still works as a pin, because a rule requires
+  every claim it lists: a Cursor token with no `team_id` matches no rule and gets 403.
+- An issuer that already names you — Vercel's `team` issuer mode
+  (`https://oidc.vercel.com/<team>`), a Devin enterprise domain, a Fly.io organization,
+  an Entra tenant — is not shared, so pinning is yours to choose.
+- A rule for a different issuer is unaffected as long as it says so with
+  `iss: [https://your-idp.example.com]`.
+
+The list is the issuers tsoidc ships knowing about, not the issuers it accepts. Any other
+OIDC issuer works; you just get no startup check, so pin your organization's claim
+yourself. [Open an issue](https://github.com/ludov04/tsoidc/issues) for a platform that
+should be on the list.
 
 ## Several upstreams
 
@@ -330,7 +370,7 @@ check**. Nothing downstream of registration depends on it.
 | `401 invalid token` | Wrong issuer, audience, signature, or expired. The log says which. |
 | `403 no tailnet identity is mapped` | The token is valid but matches no rule. The log has its `sub` and `iss`. |
 | `404` on every path | With `endpoints`, the request's `Host` matches no endpoint's `host`. |
-| Startup fails with "signs for all of its users" | A rule could match a shared issuer's tokens without pinning your organization. Add the claim the message names, or limit the rule with `iss`. |
+| Startup fails with "signs for all of its users" | A rule could match a shared issuer's tokens without pinning your organization. Add the claim the message names with an exact value, or limit the rule with `iss`. See [Shared issuers](#shared-issuers). |
 
 ## What it doesn't do
 

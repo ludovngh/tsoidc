@@ -71,10 +71,32 @@ func TestPinsSharedIssuers(t *testing.T) {
 		{"google, service account pinned", issuers("https://accounts.google.com"), map[string][]string{"email": {"ci@acme.iam.gserviceaccount.com"}}, true},
 		{"google, workspace by prefix", issuers("https://accounts.google.com"), map[string][]string{"hd": {"acme*"}}, false},
 		{"gitlab, project path pinned", issuers("https://gitlab.com"), map[string][]string{"project_path": {"acme/api"}}, true},
-		{"anthropic, tenant pinned", issuers(anthropic), map[string][]string{"iss": {anthropic}, "tenant": {"org_01Hx"}}, true},
+
+		{"anthropic, iss and tenant pinned", issuers(anthropic), map[string][]string{"iss": {anthropic}, "tenant": {"org_01Hx"}}, true},
 		{"anthropic, channel but no tenant", issuers(anthropic), map[string][]string{"iss": {anthropic}, "slack_channel_id": {"C01MZ4KVNXRT"}}, false},
 		{"anthropic, tenant by prefix", issuers(anthropic), map[string][]string{"tenant": {"org_*"}}, false},
 		{"anthropic, subject prefix carries the org but is not a pin", issuers(anthropic), map[string][]string{"sub": {"wimse://identity.anthropic.com/org/org_01Hx/agent/*"}}, false},
+		{"anthropic, nothing pinned", issuers(anthropic), map[string][]string{"agent_id": {"cagt_1"}}, false},
+		{"anthropic, tenant pinned", issuers(anthropic), map[string][]string{"tenant": {"org_1"}}, true},
+		{"anthropic, exact subject pinned", issuers(anthropic), map[string][]string{"sub": {"wimse://identity.anthropic.com/org/org_1/agent/cagt_1"}}, true},
+		// Anthropic offers a subject prefix as the weaker of its two forms, but a prefix
+		// one segment shorter is every organization, so only an exact value pins here.
+		{"anthropic, subject prefix", issuers(anthropic), map[string][]string{"sub": {"wimse://identity.anthropic.com/org/org_1/agent/*"}}, false},
+		{"anthropic with a trailing slash", issuers(anthropic + "/"), map[string][]string{"agent_id": {"cagt_1"}}, false},
+		{"cursor, nothing pinned", issuers("https://api.cursor.com"), map[string][]string{"cloud_agent_id": {"bc_1"}}, false},
+		{"cursor, team pinned", issuers("https://api.cursor.com"), map[string][]string{"team_id": {"123"}}, true},
+		{"devin, nothing pinned", issuers("https://app.devin.ai"), map[string][]string{"devin_id": {"7"}}, false},
+		{"devin, org pinned", issuers("https://app.devin.ai"), map[string][]string{"org_id": {"a67b8de8"}}, true},
+		{"deno, nothing pinned", issuers("https://oidc.deno.com"), map[string][]string{"app_slug": {"astro-app"}}, false},
+		{"deno, org pinned", issuers("https://oidc.deno.com"), map[string][]string{"org_id": {"729adb8f"}}, true},
+		{"modal, nothing pinned", issuers("https://oidc.modal.com"), map[string][]string{"app_name": {"etl"}}, false},
+		{"modal, workspace pinned", issuers("https://oidc.modal.com"), map[string][]string{"workspace_id": {"ac-12345abcd"}}, true},
+		{"e2b, subject prefix only", issuers("https://id.e2b.dev"), map[string][]string{"sub": {"spiffe://id.e2b.dev/p_1/*"}}, false},
+		{"e2b, project pinned", issuers("https://id.e2b.dev"), map[string][]string{"project_id": {"p_1"}}, true},
+		{"vercel global, nothing pinned", issuers("https://oidc.vercel.com"), map[string][]string{"environment": {"production"}}, false},
+		{"vercel global, owner pinned", issuers("https://oidc.vercel.com"), map[string][]string{"owner_id": {"team_7Gw5"}}, true},
+		// Team issuer mode names the team in the issuer, so that issuer is not shared.
+		{"vercel team mode is its own issuer", issuers("https://oidc.vercel.com/acme"), map[string][]string{"environment": {"production"}}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := Rule{Claims: tc.claims, Tags: []string{"tag:x"}}.pinsSharedIssuers(tc.issuers)

@@ -10,6 +10,7 @@ var rules = []Rule{
 	{Name: "eng", Claims: map[string][]string{"groups": {"engineering"}}, Tags: []string{"tag:tsoidc-eng"}},
 	{Name: "ci", Claims: map[string][]string{"sub": {"repo:acme/*"}, "iss": {"https://token.actions.githubusercontent.com"}}, Tags: []string{"tag:tsoidc-ci"}},
 	{Name: "alice", Claims: map[string][]string{"email": {"alice@example.com"}}, Tags: []string{"tag:tsoidc-admin", "tag:tsoidc-eng"}},
+	{Name: "cursor", Claims: map[string][]string{"team_id": {"123"}, "iss": {"https://api.cursor.com"}}, Tags: []string{"tag:tsoidc-agent"}},
 }
 
 func TestMatch(t *testing.T) {
@@ -27,6 +28,10 @@ func TestMatch(t *testing.T) {
 		{"claim present, value not allowed", Claims{"groups": []any{"marketing"}}, ""},
 		{"wrong type", Claims{"groups": 42}, ""},
 		{"first match wins", Claims{"groups": []any{"engineering"}, "email": "alice@example.com"}, "eng"},
+		{"conditional claim present", Claims{"team_id": "123", "iss": "https://api.cursor.com"}, "cursor"},
+		// team_id is conditional: a personal Cursor account's token omits it, and a rule
+		// that requires it must deny rather than fall through to the org's identity.
+		{"conditional claim absent", Claims{"cloud_agent_id": "bc_1", "iss": "https://api.cursor.com"}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, ok := Match(rules, tc.claims)
