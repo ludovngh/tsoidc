@@ -146,6 +146,76 @@ func TestHandler(t *testing.T) {
 	}
 }
 
+// A rejected caller must be rejected HERE, not upstream. People put tsoidc in front of a
+// service precisely because they do not trust that service's own auth, so "the upstream
+// 401s it" is not the same product as "the upstream never sees it". TestHandler asserts
+// this against a fake pool; this asserts it end to end, through a real pool and a real
+// proxy, by counting what the upstream was actually asked.
+func TestRejectedCallersNeverReachTheUpstream(t *testing.T) {
+	var reached atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reached.Add(1)
+	}))
+	defer upstream.Close()
+	up, _ := url.Parse(upstream.URL)
+
+	var joins atomic.Int32
+	pool := newPool(time.Minute, discard, func(context.Context, []string) (http.RoundTripper, io.Closer, error) {
+		joins.Add(1)
+		return newTransport((&net.Dialer{}).DialContext), closerFunc(func() error { return nil }), nil
+	})
+	defer pool.Close()
+
+	endpoint := func(v tokenVerifier) http.Handler {
+		return &handler{
+			verifier: v,
+			rules:    []Rule{{Name: "eng", Claims: map[string][]string{"groups": {"eng"}}, Tags: []string{"tag:eng"}}},
+			pool:     pool,
+			via:      Endpoint{upstreamURL: up}.proxy(discard),
+			log:      discard,
+		}
+	}
+	eng := fakeVerifier{claims: Claims{"groups": []any{"eng"}}}
+
+	for _, tc := range []struct {
+		name       string
+		auth       string
+		verifier   tokenVerifier
+		wantStatus int
+		wantReach  int32 // requests the upstream is allowed to see
+	}{
+		{"no Authorization header at all", "", eng, http.StatusUnauthorized, 0},
+		{"a password instead of a token", "Basic dXNlcjpwYXNz", eng, http.StatusUnauthorized, 0},
+		{"a token from an issuer we do not trust", "Bearer x.y.z",
+			fakeVerifier{err: errors.New("unknown issuer")}, http.StatusUnauthorized, 0},
+		{"a valid token no rule maps", "Bearer x.y.z",
+			fakeVerifier{claims: Claims{"groups": []any{"sales"}}}, http.StatusForbidden, 0},
+		{"a valid, mapped token", "Bearer x.y.z", eng, http.StatusOK, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reached.Store(0)
+			r := httptest.NewRequest(http.MethodGet, "/private", nil)
+			if tc.auth != "" {
+				r.Header.Set("Authorization", tc.auth)
+			}
+			w := httptest.NewRecorder()
+			endpoint(tc.verifier).ServeHTTP(w, r)
+
+			if w.Code != tc.wantStatus {
+				t.Errorf("status = %d, want %d", w.Code, tc.wantStatus)
+			}
+			if got := reached.Load(); got != tc.wantReach {
+				t.Errorf("the upstream saw %d request(s), want %d", got, tc.wantReach)
+			}
+		})
+	}
+	// No tailnet node is brought up for a rejected caller either: the only case above that
+	// gets as far as the pool is the mapped one.
+	if n := joins.Load(); n != 1 {
+		t.Errorf("joined %d nodes, want 1 — only the mapped caller should reach the tailnet", n)
+	}
+}
+
 // The upstream identifies callers by tailnet identity, so nothing the caller sends may
 // claim an identity on its behalf.
 func TestReverseProxyHeaders(t *testing.T) {
