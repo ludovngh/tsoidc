@@ -5,6 +5,21 @@ and forwards the request from a `tsnet` node wearing exactly those tags. It is a
 identity broker: a bug here hands a caller someone else's tailnet identity. Read
 [ARCHITECTURE.md](ARCHITECTURE.md) for why it is shaped this way.
 
+## Open source first
+
+tsoidc is the self-hosted edition of a hosted product, not a stripped-down core of it.
+Whatever the hosted version needs, this repo must stay easy to use, easy to run and well
+documented on its own:
+
+- Every request-path feature lands here first; the hosted version adds only a control
+  plane (accounts, dashboard, hostnames, billing).
+- The hosted control plane drives tsoidc only through what a self-hoster has: the config
+  file, the environment and signals. No hosted-only flags, endpoints or code paths.
+- One command with a handful of flags still gets someone from zero to a working bridge.
+  A new feature is optional, has a safe default, and must not lengthen the quick start.
+- A feature is not done until `README.md` explains it to someone who has never heard of
+  the hosted version.
+
 ## Commands
 
 ```sh
