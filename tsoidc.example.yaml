@@ -37,6 +37,23 @@ rules:
       azp: [data-agent] # a service account's client id
     tags: [tag:tsoidc-agent, tag:tsoidc-data]
 
+  # claimPaths addresses a claim nested inside an object, which claims: cannot reach.
+  # path is a LIST of literal keys, never a dotted string: claim names contain dots and
+  # slashes ("https://example.com/roles"), so a separator would be ambiguous. ANDed with
+  # claims: above, and a path that does not resolve — or resolves to an object, a number
+  # or a bool — is a deny, so a nested constraint can only narrow a rule.
+  #
+  # Only constrain a nested member the ISSUER sets. A member the caller chooses (AWS
+  # request_tags, set in the AssumeRoleWithWebIdentity call) lets the caller pick its own
+  # tailnet identity.
+  - name: reporting
+    claims:
+      iss: [https://idp.example.com]
+    claimPaths:
+      - path: [resource_access, reporting, roles] # Keycloak nests roles per client
+        values: [tsoidc-reader]
+    tags: [tag:tsoidc-data]
+
 # Several upstreams from one process: replace upstream, issuers and rules above
 # with a list of endpoints, each answering on its own Host. A request for any
 # other Host gets a 404.

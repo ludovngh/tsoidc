@@ -5,6 +5,40 @@ import (
 	"testing"
 )
 
+// A nested path is not a shared-issuer pin. Matching on a path's last segment would let a
+// rule constraining some other object's "repository" member pass GitHub's pin check while
+// matching every repository on GitHub.
+func TestNestedPathIsNotASharedIssuerPin(t *testing.T) {
+	github := []IssuerConfig{{Issuer: "https://token.actions.githubusercontent.com", Audiences: []string{"x"}}}
+
+	nested := Rule{
+		Name:       "nested-pin",
+		ClaimPaths: []ClaimPath{{Path: []string{"x", "repository"}, Values: []string{"acme/api"}}},
+		Tags:       []string{"tag:x"},
+	}
+	if err := nested.pinsSharedIssuers(github); err == nil {
+		t.Error("a nested path ending in repository passed GitHub's pin check")
+	}
+
+	// The same nested constraint is fine once the customer claim is pinned at the top level.
+	pinned := nested
+	pinned.Claims = map[string][]string{"repository_owner_id": {"1234567"}}
+	if err := pinned.pinsSharedIssuers(github); err != nil {
+		t.Errorf("pinned rule rejected: %v", err)
+	}
+}
+
+// sharedIssuers pins are matched as single-segment claims, so each must be one.
+func TestSharedIssuerPinsAreSingleSegmentClaims(t *testing.T) {
+	for iss, pins := range sharedIssuers {
+		for _, pin := range pins {
+			if err := validClaimPath([]string{pin}); err != nil {
+				t.Errorf("%s pin %q: %v", iss, pin, err)
+			}
+		}
+	}
+}
+
 func TestPinsSharedIssuers(t *testing.T) {
 	const github = "https://token.actions.githubusercontent.com"
 	const anthropic = "https://identity.anthropic.com/agents"

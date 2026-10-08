@@ -91,6 +91,45 @@ rules:                                # first match wins
 tsoidc --config tsoidc.yaml
 ```
 
+### Nested claims
+
+Some issuers put their claims inside an object. Keycloak nests roles per client, Okta and
+Auth0 namespace custom claims, and AWS STS puts everything AWS-specific under one key
+named `https://sts.amazonaws.com/`. `claims` only addresses the top level; `claimPaths`
+addresses a path through the object:
+
+```yaml
+rules:
+  - name: reporting
+    claims:
+      iss: [https://idp.example.com]
+    claimPaths:
+      - path: [resource_access, reporting, roles]   # a LIST of keys, not "a.b.c"
+        values: [tsoidc-reader]
+    tags: [tag:tsoidc-data]
+```
+
+- `path` is a list of literal object keys. There is no dotted or slash-separated form on
+  purpose: real claim names contain both (`https://example.com/roles`), so `a.b` could
+  mean the flat claim `a.b` or the nested `a` → `b`, and picking the wrong one picks a
+  different rule and a different tag set.
+- `claimPaths` entries are **ANDed** with each other and with `claims`, and their `values`
+  are **ORed**, exactly like a `claims` entry. The leaf may be a scalar or a list.
+- A path that does not resolve is a **deny**, and so is one that resolves to an object, a
+  number, a bool or a null. Only a string (or a list of them) can match, so adding a
+  nested constraint can only narrow a rule.
+- Every segment must be an object key. There are no array indices, and `*` is not allowed
+  in a segment — a wildcard segment would address every member of an object at once.
+- `iss` and the shared-issuer pins above are read at the top level only. A nested path
+  ending in `repository` is not a pin for GitHub, and tsoidc still refuses to start.
+
+**Only constrain a nested member the issuer sets.** Under AWS's
+`https://sts.amazonaws.com/`, `aws_account`, `org_id`, `lambda_source_function_arn` and
+`principal_tags` come from AWS and IAM, but `request_tags` are chosen by the *caller* in
+the `AssumeRoleWithWebIdentity` or `TagSession` call. A rule keyed on `request_tags` lets
+any caller that can already reach the endpoint pick which of your rules it matches, and so
+which tailnet identity it borrows. tsoidc cannot tell the two apart — you have to.
+
 Tags are always written out, never templated from a claim (`tag:user-{{.email}}`): the
 tailnet policy has to own a tag before it can be applied, and a claim the issuer controls
 should not get to ask for privileges. Every identity tsoidc can borrow is visible in one

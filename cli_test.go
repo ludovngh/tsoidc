@@ -232,8 +232,13 @@ func TestExampleConfigIsValid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.Rules) != 3 || len(cfg.Issuers) != 2 {
-		t.Fatalf("got %d rules and %d issuers, want 3 and 2", len(cfg.Rules), len(cfg.Issuers))
+	if len(cfg.Rules) != 4 || len(cfg.Issuers) != 2 {
+		t.Fatalf("got %d rules and %d issuers, want 4 and 2", len(cfg.Rules), len(cfg.Issuers))
+	}
+	// The example's claimPaths rule is live, not commented, so this asserts the key
+	// decodes under KnownFields(true) rather than only that the file still parses.
+	if got := cfg.Rules[3].ClaimPaths; len(got) != 1 || len(got[0].Path) != 3 {
+		t.Errorf("claimPaths in the example did not decode: %+v", got)
 	}
 }
 

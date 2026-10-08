@@ -1,8 +1,10 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -25,18 +27,89 @@ type Rule struct {
 	// ("sub") or a list ("groups"); both are handled.
 	Claims map[string][]string `yaml:"claims"`
 
+	// ClaimPaths constrains a claim nested inside a JSON object, which `claims` cannot
+	// address. Each is ANDed with the rest, exactly like a `claims` entry.
+	ClaimPaths []ClaimPath `yaml:"claimPaths"`
+
 	// Tags is the tailnet identity a matching caller egresses as, e.g. ["tag:tsoidc-eng"].
 	Tags []string `yaml:"tags"`
 }
 
+// ClaimPath constrains one nested claim. Path is a list of literal object keys, NOT a
+// dotted or slash-separated string: claim names routinely contain both
+// ("https://sts.amazonaws.com/", "https://example.com/roles"), so any separator would
+// make `a.b` mean either the flat claim "a.b" or the nested "a" → "b" — a collision that
+// silently picks a different rule, and so a different tag set. A list has no syntax to
+// disagree about, and keeps every parser off the claim-to-tag decision.
+type ClaimPath struct {
+	Path   []string `yaml:"path"`
+	Values []string `yaml:"values"`
+}
+
+// constraint is the ONE representation of a claim constraint that everything reads: a
+// path of literal object keys, and the values any one of which satisfies it. A flat
+// `claims` key is a one-segment path.
+type constraint struct {
+	path   []string
+	values []string
+}
+
+// constraints normalises `claims` and `claimPaths` into the single form the matcher, the
+// startup validation and the shared-issuer pin check all read. Nothing else may read
+// Claims or ClaimPaths: two readers of one rule is how the pin check comes to believe a
+// rule is pinned while the matcher accepts something wider.
+func (r Rule) constraints() []constraint {
+	out := make([]constraint, 0, len(r.Claims)+len(r.ClaimPaths))
+	for name, vals := range r.Claims {
+		out = append(out, constraint{path: []string{name}, values: vals})
+	}
+	for _, p := range r.ClaimPaths {
+		out = append(out, constraint{path: p.Path, values: p.Values})
+	}
+	// Map iteration is random; every constraint is ANDed so order cannot change a
+	// decision, but a stable order keeps validation errors reproducible.
+	slices.SortFunc(out, func(a, b constraint) int { return slices.Compare(a.path, b.path) })
+	return out
+}
+
+// values returns the values of a SINGLE-SEGMENT constraint. The issuer constraint and the
+// shared-issuer customer pins are top-level only on purpose: a path that merely ends in a
+// segment named "iss" is not the issuer constraint, and a nested path ending in
+// "repository" does not pin GitHub's customer.
+func (r Rule) values(claim string) ([]string, bool) {
+	for _, c := range r.constraints() {
+		if len(c.path) == 1 && c.path[0] == claim {
+			return c.values, true
+		}
+	}
+	return nil, false
+}
+
+// maxClaimPathDepth bounds how deep a constraint may address. No real issuer nests this
+// far; the cap keeps a config typo from describing a walk nobody can read.
+const maxClaimPathDepth = 8
+
 func (r Rule) validate() error {
-	if len(r.Claims) == 0 {
+	cs := r.constraints()
+	if len(cs) == 0 {
 		return fmt.Errorf("claims must not be empty — a rule with no constraints matches every token")
 	}
-	for claim, vals := range r.Claims {
-		if len(vals) == 0 {
-			return fmt.Errorf("claim %q has no values", claim)
+	seen := map[string]bool{}
+	for _, c := range cs {
+		if err := validClaimPath(c.path); err != nil {
+			return err
 		}
+		if len(c.values) == 0 {
+			return fmt.Errorf("claim %q has no values", claimPathName(c.path))
+		}
+		// claims: {sub: …} and claimPaths: [{path: [sub]}] normalise to the same path, so
+		// this also catches one claim constrained from both. NUL cannot appear in a YAML
+		// scalar, so joining on it cannot make two different paths collide.
+		key := strings.Join(c.path, "\x00")
+		if seen[key] {
+			return fmt.Errorf("claim %q is constrained twice", claimPathName(c.path))
+		}
+		seen[key] = true
 	}
 	if len(r.Tags) == 0 {
 		return fmt.Errorf("tags must not be empty")
@@ -62,15 +135,74 @@ func Match(rules []Rule, c Claims) (Rule, bool) {
 }
 
 func (r Rule) matches(c Claims) bool {
-	if len(r.Claims) == 0 {
+	cs := r.constraints()
+	if len(cs) == 0 {
 		return false // fail closed; validate() rejects this at load, belt and braces
 	}
-	for claim, allowed := range r.Claims {
-		if len(allowed) == 0 || !claimMatches(c[claim], allowed) {
+	for _, k := range cs {
+		v, ok := resolve(c, k.path)
+		if !ok || len(k.values) == 0 || !claimMatches(v, k.values) {
 			return false
 		}
 	}
 	return true
+}
+
+// resolve walks a path of literal object keys through a verified claim set. Every
+// intermediate segment must be a JSON object: an array, a scalar, a null or a missing key
+// stops the walk, and a constraint that does not resolve is a deny — so a nested
+// constraint is satisfiable only by a token that actually carries that nesting.
+//
+// Deliberately no array indices. "0" the object key and 0 the array index are
+// indistinguishable in YAML, and type confusion has no business in the decision that
+// picks which tailnet identity a caller borrows.
+func resolve(c Claims, path []string) (any, bool) {
+	if len(path) == 0 {
+		return nil, false
+	}
+	var cur any = map[string]any(c)
+	for _, seg := range path {
+		obj, isObject := cur.(map[string]any)
+		if !isObject {
+			return nil, false
+		}
+		v, present := obj[seg]
+		if !present {
+			return nil, false
+		}
+		cur = v
+	}
+	return cur, true
+}
+
+func validClaimPath(path []string) error {
+	if len(path) == 0 {
+		return errors.New("claimPaths entry has no path")
+	}
+	if len(path) > maxClaimPathDepth {
+		return fmt.Errorf("claim %q is more than %d segments deep", claimPathName(path), maxClaimPathDepth)
+	}
+	for _, seg := range path {
+		if seg == "" {
+			return fmt.Errorf("claim %q has an empty segment", claimPathName(path))
+		}
+		// A wildcard SEGMENT would let one rule address every member of an object at once,
+		// which is a whole claim namespace rather than one claim. Invariant 10 keeps "*" to
+		// the end of a value, where what it widens is visible.
+		if strings.Contains(seg, "*") {
+			return fmt.Errorf("claim %q: * is not allowed in a path segment", claimPathName(path))
+		}
+	}
+	return nil
+}
+
+// claimPathName renders a path for an error message. Never parsed back: the list form is
+// the syntax, and a message must not suggest a separator that does not exist.
+func claimPathName(path []string) string {
+	if len(path) == 1 {
+		return path[0]
+	}
+	return fmt.Sprintf("%q", path)
 }
 
 // claimMatches handles the two shapes a claim value takes in practice: a scalar
