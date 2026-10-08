@@ -25,6 +25,11 @@ gh pr view <N> --json headRefOid --jq .headRefOid
 If the check failed or was cancelled, there is no review: re-run it
 (`gh run rerun <run-id>`) rather than treating silence as "no issues".
 
+A green check with **no new `claude[bot]` verdict comment** also means no review ran. The
+action skips itself, green, on any PR that changes its own workflow file ("Skipping action
+due to workflow validation" in the run log), and when the `CLAUDE_CODE_OAUTH_TOKEN` secret
+is missing. Say so on the PR and get the review some other way. Do not report it as clean.
+
 ## 2. Collect every finding
 
 ```sh
