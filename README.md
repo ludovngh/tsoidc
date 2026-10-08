@@ -189,7 +189,9 @@ flag or the file. It is either:
 | `--check` | | Validate the config, print its hash, and exit. Needs no `TS_AUTHKEY`. |
 
 `GET /.tsoidc/healthz` reports liveness, the number of nodes up, and `config`: a short
-hash of the endpoints in force. Every other path is proxied.
+hash of the endpoints in force. Every other path is proxied. It takes no credential, which
+is fine on `localhost` — so when tsoidc is reachable from the internet, block that one path
+at whatever terminates TLS in front of it. The version and the config hash are for you.
 
 ### Reloading
 
@@ -284,6 +286,41 @@ OAuth 2.1 front door belongs to a separate hosted product, which is not availabl
 (see *Open source first* in [CLAUDE.md](CLAUDE.md)).
 
 [mcp-auth]: https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization
+
+## Claude agents
+
+Anthropic's Claude Tag has *federated agent access*: an agent working in a Slack channel
+calls your service with a short-lived OIDC token instead of a stored credential. Register
+tsoidc's public address as a **gateway** in Claude's admin settings, then verify its tokens
+like any other caller's:
+
+```yaml
+upstream: http://grafana.your-tailnet.ts.net
+
+issuers:
+  - issuer: https://identity.anthropic.com/agents   # no trailing slash
+    audiences: ["https://gateway.example.com"]      # the registered address, scheme included
+
+rules:
+  - name: claude-ops-channel
+    claims:
+      iss: ["https://identity.anthropic.com/agents"]
+      tenant: ["org_01Hx…"]                         # your Tenant ID, from the console
+      slack_channel_id: ["C01MZ4KVNXRT"]            # one channel, rather than the whole org
+    tags: [tag:tsoidc-claude-ops]
+```
+
+**Pin `tenant`.** That one issuer signs for every Claude Tag organization, and the audience
+does not save you: the console does not check that whoever registers an address owns it, so
+another admin can register *your* hostname as their gateway and get tokens carrying it in
+`aud`. `tenant` is the claim naming your organization; without it, their agents borrow your
+tags.
+
+A gateway address is a bare public host on 443, so put TLS in front, pass `Host` through
+unchanged, and block `/.tsoidc/healthz` as above. The console's optional connection check
+asks for a **2xx** on behalf of a reserved control subject it then grants no access; tsoidc
+has no answer between "borrow this identity" and 403, so that check fails — use **Skip the
+check**. Nothing downstream of registration depends on it.
 
 ## Troubleshooting
 
