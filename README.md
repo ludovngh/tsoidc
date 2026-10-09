@@ -168,7 +168,10 @@ could match one of them without pinning one of its claims:
   every claim it lists: a Cursor token with no `team_id` matches no rule and gets 403.
 - An issuer that already names you — Vercel's `team` issuer mode
   (`https://oidc.vercel.com/<team>`), a Devin enterprise domain, a Fly.io organization,
-  an Entra tenant — is not shared, so pinning is yours to choose.
+  an Entra tenant — is not shared, so tsoidc does not check it. If that name is a slug,
+  pin the id claim anyway: Vercel's team issuer is `https://oidc.vercel.com/<team slug>`,
+  so whoever registers your released slug after a rename gets your issuer and your
+  default `aud`. Pin `owner_id`.
 - A rule for a different issuer is unaffected as long as it says so with
   `iss: [https://your-idp.example.com]`.
 
