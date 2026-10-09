@@ -412,6 +412,9 @@ tsoidc --upstream http://mcp.your-tailnet.ts.net:3001 \
 then run `/mcp` → *Authenticate*. Claude Code finds Keycloak through the document,
 registers itself, and opens a browser for alice to sign in.
 
+Run on 9 October 2026 with Claude Code 2.1.291, Keycloak 26.4.7 and Caddy 2. claude.ai
+connectors follow the same specification, but we have not run them against this setup.
+
 **Why not `tsidp`?** Tailscale's [tsidp] supports dynamic registration, but its access
 tokens are random strings rather than JWTs, so tsoidc has nothing to verify. It also
 refuses registration over Funnel, so a web agent outside the tailnet cannot register with it.
