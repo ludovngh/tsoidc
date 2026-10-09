@@ -134,6 +134,10 @@ rules:
 			return []string{"--upstream", "http://api.ts.net", "--issuer", "https://token.actions.githubusercontent.com", "--audience", "x",
 				"--allow", "sub=repo:acme/api:ref:refs/heads/main", "--tag", "tag:ci"}
 		}, oauthSecret, "signs for all of its users"},
+		{"unpinned rule on a slug-named issuer", func(*testing.T) []string {
+			return []string{"--upstream", "http://api.ts.net", "--issuer", "https://oidc.vercel.com/acme", "--audience", "https://vercel.com/acme",
+				"--allow", "environment=production", "--tag", "tag:ci"}
+		}, oauthSecret, "require one of owner_id"},
 		{"endpoints and a top-level upstream", func(t *testing.T) []string {
 			return []string{"--config", writeConfig(t, endpointsFile(`api.example.com`, `b.example.com`)), "--upstream", "http://api.ts.net"}
 		}, oauthSecret, "go inside each endpoint"},

@@ -151,6 +151,8 @@ could match one of them without pinning one of its claims:
 | Modal | `https://oidc.modal.com` | `workspace_id` |
 | E2B | `https://id.e2b.dev` | `project_id` |
 | Vercel (global issuer mode) | `https://oidc.vercel.com` | `owner_id` |
+| Vercel (team issuer mode) | `https://oidc.vercel.com/<team slug>` | `owner_id` |
+| Fly.io | `https://oidc.fly.io/<org slug>` | `org_id` |
 
 - The pin must be **exact values**. A trailing `*` is a prefix, and the prefix one
   segment shorter is the whole platform, so a prefix never counts as a pin. Pin
@@ -166,12 +168,11 @@ could match one of them without pinning one of its claims:
   address as their gateway will issue them a token with your `aud`.
 - A claim that is only sometimes present still works as a pin, because a rule requires
   every claim it lists: a Cursor token with no `team_id` matches no rule and gets 403.
-- An issuer that already names you — Vercel's `team` issuer mode
-  (`https://oidc.vercel.com/<team>`), a Devin enterprise domain, a Fly.io organization,
-  an Entra tenant — is not shared, so tsoidc does not check it. If that name is a slug,
-  pin the id claim anyway: Vercel's team issuer is `https://oidc.vercel.com/<team slug>`,
-  so whoever registers your released slug after a rename gets your issuer and your
-  default `aud`. Pin `owner_id`.
+- Vercel's team issuer mode and Fly.io name you in the issuer, but by slug. Whoever
+  registers your slug after a rename or deletion gets your exact issuer and default
+  `aud`, so tsoidc checks every issuer under those two prefixes like a shared one.
+- An issuer that names you by something that cannot be reissued — a Devin enterprise
+  domain, an Entra tenant id — is not shared, so tsoidc does not check it.
 - A rule for a different issuer is unaffected as long as it says so with
   `iss: [https://your-idp.example.com]`.
 

@@ -89,7 +89,27 @@ var sharedIssuers = map[string][]string{
 	"https://oidc.deno.com":                 {"org_id"},
 	"https://oidc.modal.com":                {"workspace_id"},
 	"https://id.e2b.dev":                    {"project_id"},
-	"https://oidc.vercel.com":               {"owner_id"}, // global issuer mode; team mode is per-customer
+	"https://oidc.vercel.com":               {"owner_id"}, // global issuer mode
+}
+
+// slugIssuers put a customer's slug in the issuer path. A rename releases the slug, and
+// whoever registers it next gets that exact issuer and default aud, so these need an id
+// pinned like a shared issuer.
+var slugIssuers = map[string][]string{
+	"https://oidc.vercel.com/": {"owner_id"}, // team issuer mode
+	"https://oidc.fly.io/":     {"org_id"},
+}
+
+func customerPins(iss string) ([]string, bool) {
+	if pins, ok := sharedIssuers[iss]; ok {
+		return pins, true
+	}
+	for prefix, pins := range slugIssuers {
+		if strings.HasPrefix(iss, prefix) {
+			return pins, true
+		}
+	}
+	return nil, false
 }
 
 func defaultConfig() Config {
@@ -246,11 +266,11 @@ func (ep *Endpoint) validate() error {
 func (r Rule) pinsSharedIssuers(issuers []IssuerConfig) error {
 	for _, is := range issuers {
 		iss := strings.TrimSuffix(is.Issuer, "/")
-		pins, shared := sharedIssuers[iss]
+		pins, shared := customerPins(iss)
 		if !shared || !r.canMatchIssuer(iss) || slices.ContainsFunc(pins, r.pinsExactly) {
 			continue
 		}
-		return fmt.Errorf("matches tokens from %s, which signs for all of its users: "+
+		return fmt.Errorf("matches tokens from %s, which signs for all of its users or names them by a reusable slug: "+
 			"require one of %s with exact values, or limit the rule to other issuers with iss",
 			iss, strings.Join(pins, ", "))
 	}

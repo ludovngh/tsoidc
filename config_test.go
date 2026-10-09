@@ -30,11 +30,22 @@ func TestNestedPathIsNotASharedIssuerPin(t *testing.T) {
 
 // sharedIssuers pins are matched as single-segment claims, so each must be one.
 func TestSharedIssuerPinsAreSingleSegmentClaims(t *testing.T) {
-	for iss, pins := range sharedIssuers {
-		for _, pin := range pins {
-			if err := validClaimPath([]string{pin}); err != nil {
-				t.Errorf("%s pin %q: %v", iss, pin, err)
+	for _, table := range []map[string][]string{sharedIssuers, slugIssuers} {
+		for iss, pins := range table {
+			for _, pin := range pins {
+				if err := validClaimPath([]string{pin}); err != nil {
+					t.Errorf("%s pin %q: %v", iss, pin, err)
+				}
 			}
+		}
+	}
+}
+
+// A slugIssuers prefix must end in "/", or it would also claim a lookalike host.
+func TestSlugIssuerPrefixesEndInSlash(t *testing.T) {
+	for prefix := range slugIssuers {
+		if !strings.HasSuffix(prefix, "/") {
+			t.Errorf("%s does not end in /", prefix)
 		}
 	}
 }
@@ -99,8 +110,17 @@ func TestPinsSharedIssuers(t *testing.T) {
 		{"vercel global, nothing pinned", issuers("https://oidc.vercel.com"), map[string][]string{"environment": {"production"}}, false},
 		{"vercel global, owner pinned", issuers("https://oidc.vercel.com"), map[string][]string{"owner_id": {"team_7Gw5"}}, true},
 		{"vercel global, owner slug is not a pin", issuers("https://oidc.vercel.com"), map[string][]string{"owner": {"acme"}}, false},
-		// Team issuer mode names the team in the issuer, so that issuer is not shared.
-		{"vercel team mode is its own issuer", issuers("https://oidc.vercel.com/acme"), map[string][]string{"environment": {"production"}}, true},
+		// Team issuer mode names the team by slug, so a slug released by a rename gives
+		// whoever registers it next this exact issuer and the default aud.
+		{"vercel team mode, nothing pinned", issuers("https://oidc.vercel.com/acme"), map[string][]string{"environment": {"production"}}, false},
+		{"vercel team mode, owner slug is not a pin", issuers("https://oidc.vercel.com/acme"), map[string][]string{"owner": {"acme"}}, false},
+		{"vercel team mode, owner pinned", issuers("https://oidc.vercel.com/acme"), map[string][]string{"owner_id": {"team_7Gw5"}}, true},
+		{"vercel team mode with a trailing slash", issuers("https://oidc.vercel.com/acme/"), map[string][]string{"environment": {"production"}}, false},
+		{"vercel team mode, iss pinned to the team", issuers("https://oidc.vercel.com/acme"), map[string][]string{"iss": {"https://oidc.vercel.com/acme"}, "environment": {"production"}}, false},
+		{"fly, nothing pinned", issuers("https://oidc.fly.io/acme"), map[string][]string{"app_name": {"api"}}, false},
+		{"fly, org name is not a pin", issuers("https://oidc.fly.io/acme"), map[string][]string{"org_name": {"acme"}}, false},
+		{"fly, org pinned", issuers("https://oidc.fly.io/acme"), map[string][]string{"org_id": {"1234"}}, true},
+		{"a lookalike host is not fly", issuers("https://oidc.fly.io.example.com"), map[string][]string{"sub": {"alice"}}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := Rule{Claims: tc.claims, Tags: []string{"tag:x"}}.pinsSharedIssuers(tc.issuers)

@@ -17,8 +17,8 @@ issuers:
 # GitHub signs tokens for every repository on GitHub, so a rule that could match
 # its tokens must pin the owner (or the repository) to exact values. The same goes
 # for the other shared issuers: GitLab.com, Google, Buildkite, Terraform Cloud,
-# Anthropic (pin tenant), Cursor, Devin, Deno Deploy, Modal, E2B and Vercel's global
-# issuer. README.md "Shared issuers" lists the claim to pin for each.
+# Anthropic (pin tenant), Cursor, Devin, Deno Deploy, Modal, E2B, Vercel (both issuer
+# modes) and Fly.io. README.md "Shared issuers" lists the claim to pin for each.
 rules:
   - name: engineering
     claims:
