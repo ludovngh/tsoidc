@@ -72,7 +72,7 @@ type IssuerConfig struct {
 // that name the customer. A rule that can match one of these issuers must pin one of
 // those claims, or it admits the platform's other users.
 var sharedIssuers = map[string][]string{
-	"https://token.actions.githubusercontent.com": {"repository_owner_id", "repository_owner", "repository_id", "repository"},
+	"https://token.actions.githubusercontent.com": githubPins,
 	"https://gitlab.com":                          {"namespace_id", "namespace_path", "project_id", "project_path"},
 	"https://accounts.google.com":                 {"sub", "email", "hd"},
 	"https://agent.buildkite.com":                 {"organization_slug"},
@@ -92,12 +92,16 @@ var sharedIssuers = map[string][]string{
 	"https://oidc.vercel.com":               {"owner_id"}, // global issuer mode
 }
 
+var githubPins = []string{"repository_owner_id", "repository_owner", "repository_id", "repository"}
+
 // slugIssuers put a customer's slug in the issuer path. A rename releases the slug, and
 // whoever registers it next gets that exact issuer and default aud, so these need an id
 // pinned like a shared issuer.
 var slugIssuers = map[string][]string{
 	"https://oidc.vercel.com/": {"owner_id"}, // team issuer mode
 	"https://oidc.fly.io/":     {"org_id"},
+
+	"https://token.actions.githubusercontent.com/": githubPins, // GitHub Enterprise Cloud
 }
 
 func customerPins(iss string) ([]string, bool) {
