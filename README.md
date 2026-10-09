@@ -349,6 +349,77 @@ other. Run your own and tsoidc needs no changes. tsoidc itself will not grow one
 OAuth 2.1 front door belongs to a separate hosted product, which is not available yet
 (see *Open source first* in [CLAUDE.md](CLAUDE.md)).
 
+### A free one: Keycloak
+
+[Keycloak] registers clients dynamically and issues JWT access tokens, so it is the
+authorization server and tsoidc stays as it is. You need two public HTTPS names:
+`idp.example.com` for Keycloak, and `mcp.example.com`, where a proxy serves the
+protected-resource document and passes everything else to tsoidc.
+
+**1. Keycloak.** Run it with `KC_HOSTNAME=https://idp.example.com
+KC_PROXY_HEADERS=xforwarded`, then create a realm and a user. Add a client scope that
+puts `tsoidc` in every access token's `aud`. Then allow self-registration only for redirect
+URIs on hosts you name:
+
+```sh
+kc() { docker exec keycloak /opt/keycloak/bin/kcadm.sh "$@"; }
+kc config credentials --server http://localhost:8080 --realm master --user admin --password "$ADMIN_PASSWORD"
+kc create realms -s realm=mcp -s enabled=true
+kc create users -r mcp -s username=alice -s enabled=true -s email=alice@example.com -s emailVerified=true
+kc set-password -r mcp --username alice --new-password "$ALICE_PASSWORD"
+SCOPE=$(kc create client-scopes -r mcp -s name=tsoidc -s protocol=openid-connect -i)
+kc create "client-scopes/$SCOPE/protocol-mappers/models" -r mcp -s name=audience \
+  -s protocol=openid-connect -s protocolMapper=oidc-audience-mapper \
+  -s 'config."included.custom.audience"=tsoidc' -s 'config."access.token.claim"=true'
+kc update "realms/mcp/default-default-client-scopes/$SCOPE" -r mcp
+TH=$(kc get components -r mcp \
+  -q type=org.keycloak.services.clientregistration.policy.ClientRegistrationPolicy --fields id,name | jq -r '.[] | select(.name=="Trusted Hosts").id')
+kc update "components/$TH" -r mcp -s 'config."trusted-hosts"=["localhost","claude.ai"]' \
+  -s 'config."host-sending-registration-request-must-match"=["false"]' \
+  -s 'config."client-uris-must-match"=["true"]'
+```
+
+`localhost` is for Claude Code's redirect and `claude.ai` for its connectors. The first
+time a newly registered client signs a user in, Keycloak asks that user to consent.
+
+**2. The proxy.** It answers the one document tsoidc does not serve. With [Caddy]:
+
+```caddyfile
+idp.example.com {
+	reverse_proxy localhost:8180
+}
+mcp.example.com {
+	handle /.well-known/oauth-protected-resource* {
+		header Content-Type application/json
+		respond `{"resource":"https://mcp.example.com/mcp","authorization_servers":["https://idp.example.com/realms/mcp"]}`
+	}
+	reverse_proxy localhost:8080
+}
+```
+
+**3. tsoidc.** Pin the *users*, never the client: anyone can register a client, so `azp`
+says nothing about who is calling.
+
+```sh
+tsoidc --upstream http://mcp.your-tailnet.ts.net:3001 \
+       --issuer   https://idp.example.com/realms/mcp \
+       --audience tsoidc \
+       --allow    preferred_username=alice \
+       --tag      tag:mcp
+```
+
+**4. Connect.** `claude mcp add --transport http tailnet-mcp https://mcp.example.com/mcp`,
+then run `/mcp` → *Authenticate*. Claude Code finds Keycloak through the document,
+registers itself, and opens a browser for alice to sign in.
+
+**Why not `tsidp`?** Tailscale's [tsidp] supports dynamic registration, but its access
+tokens are random strings rather than JWTs, so tsoidc has nothing to verify. It also
+refuses registration over Funnel, so a web agent outside the tailnet cannot register with it.
+
+[Keycloak]: https://www.keycloak.org
+[Caddy]: https://caddyserver.com
+[tsidp]: https://github.com/tailscale/tsidp
+
 [mcp-auth]: https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization
 
 ## Claude agents
