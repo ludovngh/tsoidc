@@ -101,7 +101,8 @@ Everything but the tailnet itself is tested without a network:
 - **Token verification** against an OIDC provider running in the test: forged issuer,
   wrong audience, expiry.
 - **The request path** with a fake verifier and pool: every status code, the request log
-  line for each outcome, that a denied caller never reaches the pool, routing by `Host`,
+  line for each outcome, that a denied caller never reaches the pool, routing by `Host`
+  and by listener,
   and that a stream reaches the caller before the upstream finishes it.
 - **Reload**: a removed rule denies its callers at once; a broken config, a failed
   discovery or a restart-only change leaves the old config in force.

@@ -253,6 +253,98 @@ func TestEndpointRouter(t *testing.T) {
 	}
 }
 
+// An endpoint on its own listener answers there and nowhere else, and the endpoints on
+// the main listener do not answer on its: a firewall in front of one port then decides
+// who reaches that endpoint, whatever Host the caller sends.
+func TestEndpointOnItsOwnListener(t *testing.T) {
+	cfg := defaultConfig()
+	cfg.Listen = ":8080"
+	cfg.AuthKey = oauthSecret
+	for _, ep := range []struct{ host, listen string }{{"api.example.com", ""}, {"mcp.example.com", ":8081"}} {
+		cfg.Endpoints = append(cfg.Endpoints, Endpoint{
+			Host: ep.host, Listen: ep.listen, Upstream: "http://up.ts.net",
+			Issuers: []IssuerConfig{{Issuer: "https://idp.example.com", Audiences: []string{ep.host}}},
+			Rules:   []Rule{{Name: "eng", Claims: map[string][]string{"groups": {"eng"}}, Tags: []string{"tag:eng"}}},
+		})
+	}
+	if err := cfg.validate(); err != nil {
+		t.Fatal(err)
+	}
+	var none error
+	s, _ := newTestServer(t, cfg, &none)
+
+	for _, tc := range []struct {
+		listen, host string
+		want         int
+	}{
+		{":8080", "api.example.com", http.StatusTeapot},
+		{":8080", "mcp.example.com", http.StatusNotFound},
+		{":8081", "mcp.example.com", http.StatusTeapot},
+		{":8081", "api.example.com", http.StatusNotFound},
+		{":9999", "mcp.example.com", http.StatusNotFound},
+	} {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.Host = tc.host
+		r.Header.Set("Authorization", "Bearer x.y.z")
+		w := httptest.NewRecorder()
+		s.on(tc.listen).ServeHTTP(w, r)
+		if w.Code != tc.want {
+			t.Errorf("%s on %s: %d, want %d", tc.host, tc.listen, w.Code, tc.want)
+		}
+	}
+}
+
+func TestServeAll(t *testing.T) {
+	taken, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer taken.Close()
+	free := freeAddr(t)
+	handler := func(addr string) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, addr) })
+	}
+
+	if err := serveAll(context.Background(), []string{free, taken.Addr().String()}, handler, discard); err == nil {
+		t.Fatal("serveAll started with one of its ports in use")
+	}
+	if ln, err := net.Listen("tcp", free); err != nil {
+		t.Errorf("a failed start kept %s bound: %v", free, err)
+	} else {
+		ln.Close()
+	}
+
+	a, b := freeAddr(t), freeAddr(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- serveAll(ctx, []string{a, b}, handler, discard) }()
+	for _, addr := range []string{a, b} {
+		eventually(t, addr+" to answer as itself", func() bool {
+			res, err := http.Get("http://" + addr + "/")
+			if err != nil {
+				return false
+			}
+			defer res.Body.Close()
+			body, _ := io.ReadAll(res.Body)
+			return string(body) == addr
+		})
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Errorf("serveAll after shutdown = %v, want nil", err)
+	}
+}
+
+func freeAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	return ln.Addr().String()
+}
+
 func TestEndpointRouterAnyHost(t *testing.T) {
 	router := endpointRouter{anyHost: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusTeapot) })}
 	for _, host := range []string{"api.example.com", "localhost:8080", ""} {

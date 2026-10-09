@@ -23,10 +23,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -93,30 +95,56 @@ func run(ctx context.Context, cfg Config, reload func() (Config, error), log *sl
 	defer signal.Stop(hup)
 	go s.reloadOn(ctx, hup, reload)
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET "+healthPath, func(w http.ResponseWriter, r *http.Request) {
+	health := func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{"ok": true, "version": version, "nodes": pool.Nodes(), "config": s.version()})
-	})
-	mux.Handle("/", s)
-
-	srv := &http.Server{
-		Addr:              cfg.Listen,
-		Handler:           mux,
-		ReadHeaderTimeout: 10 * time.Second,
 	}
-	go func() {
-		<-ctx.Done()
-		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		srv.Shutdown(shutdown)
-	}()
+	return serveAll(ctx, listenAddrs(cfg), func(addr string) http.Handler {
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET "+healthPath, health)
+		mux.Handle("/", s.on(addr))
+		return mux
+	}, log)
+}
 
-	log.Info("listening", "addr", cfg.Listen, "version", version, "config", s.version())
-	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
-		return err
+// serveAll runs one HTTP server per address until ctx is cancelled or one of them fails.
+// Every address is bound before any serves, so a port in use fails startup outright.
+func serveAll(ctx context.Context, addrs []string, handler func(addr string) http.Handler, log *slog.Logger) error {
+	var lns []net.Listener
+	for _, addr := range addrs {
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			for _, l := range lns {
+				l.Close()
+			}
+			return err
+		}
+		lns = append(lns, ln)
 	}
-	return nil
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	errs := make(chan error, len(lns))
+	for i, ln := range lns {
+		srv := &http.Server{Handler: handler(addrs[i]), ReadHeaderTimeout: 10 * time.Second}
+		go func() {
+			<-ctx.Done()
+			shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			srv.Shutdown(shutdown)
+		}()
+		go func() { errs <- srv.Serve(ln) }()
+		log.Info("listening", "addr", addrs[i], "version", version)
+	}
+
+	var first error
+	for range lns {
+		if err := <-errs; !errors.Is(err, http.ErrServerClosed) && first == nil {
+			first = err
+			cancel()
+		}
+	}
+	return first
 }
 
 // server serves the endpoints currently in force. A reload swaps them whole, so a
@@ -130,12 +158,21 @@ type server struct {
 
 type inForce struct {
 	cfg     Config
-	router  endpointRouter
+	routers map[string]endpointRouter // by listen address
 	version string
 }
 
-func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	s.current.Load().router.ServeHTTP(w, r)
+// on serves the endpoints in force on addr. A restart-only listener set means every
+// config that can be in force has a router for each address being served.
+func (s *server) on(addr string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		router, ok := s.current.Load().routers[addr]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		router.ServeHTTP(w, r)
+	})
 }
 
 // version identifies the config in force, so whoever sent SIGHUP can tell from the
@@ -150,11 +187,15 @@ func (s *server) apply(ctx context.Context, cfg Config) error {
 			return fmt.Errorf("%s cannot change without a restart", strings.Join(changed, ", "))
 		}
 	}
-	router, err := newEndpointRouter(ctx, cfg.endpoints(), s.pool, s.newVerifier, s.log)
-	if err != nil {
-		return err
+	routers := map[string]endpointRouter{}
+	for addr, endpoints := range cfg.listeners() {
+		router, err := newEndpointRouter(ctx, endpoints, s.pool, s.newVerifier, s.log)
+		if err != nil {
+			return err
+		}
+		routers[addr] = router
 	}
-	s.current.Store(&inForce{cfg: cfg, router: router, version: configVersion(cfg)})
+	s.current.Store(&inForce{cfg: cfg, routers: routers, version: configVersion(cfg)})
 	return nil
 }
 
@@ -177,15 +218,15 @@ func (s *server) reloadOn(ctx context.Context, hup <-chan os.Signal, load func()
 	}
 }
 
-// restartOnly names what a reload cannot change: the listener, and what every node
-// was brought up with.
+// restartOnly names what a reload cannot change: the addresses listened on, and what
+// every node was brought up with.
 func restartOnly(old, next Config) []string {
 	var changed []string
 	for _, f := range []struct {
 		name string
 		same bool
 	}{
-		{"listen", old.Listen == next.Listen},
+		{"listen", slices.Equal(listenAddrs(old), listenAddrs(next))},
 		{"stateDir", old.StateDir == next.StateDir},
 		{"hostnamePrefix", old.HostnamePrefix == next.HostnamePrefix},
 		{"idleTimeout", old.IdleTimeout == next.IdleTimeout},
@@ -197,6 +238,8 @@ func restartOnly(old, next Config) []string {
 	}
 	return changed
 }
+
+func listenAddrs(cfg Config) []string { return slices.Sorted(maps.Keys(cfg.listeners())) }
 
 // configVersion is a short hash of the endpoints, the part of the config a reload changes.
 func configVersion(cfg Config) string {

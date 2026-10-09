@@ -74,6 +74,11 @@ rules:
 #     upstream: http://internal-api.example-tailnet.ts.net
 #     issuers: [...]
 #     rules: [...]
+#   - host: mcp.example.com
+#     listen: :8081 # served on this address only, and nothing else is
+#     upstream: http://mcp.example-tailnet.ts.net
+#     issuers: [...]
+#     rules: [...]
 
 # Defaults:
 # listen: localhost:8080

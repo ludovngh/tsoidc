@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -19,9 +20,8 @@ import (
 // Config is the whole of tsoidc's configuration. Every field of a single endpoint can be
 // set by a flag; a file is only needed for more than one issuer, rule or endpoint.
 type Config struct {
-	Listen string `yaml:"listen"`
-
 	// Endpoint is the one upstream a top-level config describes. It answers on any Host.
+	// Its listen is the process's listener, which every endpoint without its own uses.
 	Endpoint `yaml:",inline"`
 
 	// Endpoints serves several upstreams from one process, each on its own Host and with
@@ -47,6 +47,10 @@ type Config struct {
 type Endpoint struct {
 	Host     string `yaml:"host"`     // the request Host this endpoint answers; only under endpoints
 	Upstream string `yaml:"upstream"` // any address reachable ON the tailnet
+
+	// Listen, under endpoints, serves this endpoint on its own address and on no other,
+	// so a firewall can admit a different set of callers to it than to the rest.
+	Listen string `yaml:"listen"`
 
 	// PassAuthorization forwards the caller's bearer token upstream as well. Off by
 	// default: the upstream identifies the caller by tailnet peer identity, so the token
@@ -118,7 +122,7 @@ func customerPins(iss string) ([]string, bool) {
 
 func defaultConfig() Config {
 	return Config{
-		Listen:         "localhost:8080",
+		Endpoint:       Endpoint{Listen: "localhost:8080"},
 		StateDir:       defaultStateDir(),
 		HostnamePrefix: "tsoidc",
 		IdleTimeout:    15 * time.Minute,
@@ -209,6 +213,11 @@ func (c *Config) validateEndpoints() error {
 			return fmt.Errorf("endpoints[%d]: host %q is used twice", i, ep.Host)
 		}
 		seen[ep.Host] = true
+		if ep.Listen != "" {
+			if _, _, err := net.SplitHostPort(ep.Listen); err != nil {
+				return fmt.Errorf("endpoints[%d] (%s): listen %q is not host:port", i, ep.Host, ep.Listen)
+			}
+		}
 		if err := ep.validate(); err != nil {
 			return fmt.Errorf("endpoints[%d] (%s): %w", i, ep.Host, err)
 		}
@@ -217,6 +226,17 @@ func (c *Config) validateEndpoints() error {
 }
 
 var validHost = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$`)
+
+// listeners groups the endpoints by the address that serves them. The process's own
+// listener is always there, if only for the health check.
+func (c *Config) listeners() map[string][]Endpoint {
+	out := map[string][]Endpoint{c.Listen: nil}
+	for _, ep := range c.endpoints() {
+		addr := cmp.Or(ep.Listen, c.Listen)
+		out[addr] = append(out[addr], ep)
+	}
+	return out
+}
 
 // endpoints is every endpoint this process serves.
 func (c *Config) endpoints() []Endpoint {
