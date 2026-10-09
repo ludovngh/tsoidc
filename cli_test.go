@@ -156,6 +156,9 @@ rules:
 		{"invalid endpoint names itself", func(t *testing.T) []string {
 			return []string{"--config", writeConfig(t, strings.Replace(endpointsFile(`a.example.com`, `b.example.com`), "audiences: [b]", "audiences: []", 1))}
 		}, oauthSecret, "endpoints[1] (b.example.com): issuers[0]"},
+		{"endpoint listen without a port", func(t *testing.T) []string {
+			return []string{"--config", writeConfig(t, withListen(endpointsFile(`a.example.com`, `b.example.com`), "localhost"))}
+		}, oauthSecret, "endpoints[1] (b.example.com): listen \"localhost\" is not host:port"},
 		{"plain key, tag sets across endpoints", func(t *testing.T) []string {
 			return []string{"--config", writeConfig(t, endpointsFile(`a.example.com`, `b.example.com`))}
 		}, "tskey-auth-xyz", "cannot serve 2 distinct tag sets"},
@@ -214,6 +217,34 @@ endpoints:
     issuers: [{ issuer: "https://idp.example.com", audiences: [b] }]
     rules: [{ name: b, claims: { sub: [b] }, tags: [tag:b] }]
 `
+}
+
+// withListen gives the second endpoint of an endpointsFile its own listen address.
+func withListen(file, addr string) string {
+	return strings.Replace(file, "upstream: http://b.ts.net", "upstream: http://b.ts.net\n    listen: "+addr, 1)
+}
+
+func TestListeners(t *testing.T) {
+	file := "listen: :8080\n" + withListen(endpointsFile("a.example.com", "b.example.com"), ":8081")
+	cfg, _, err := parseArgs([]string{"--config", writeConfig(t, file)}, env("TS_AUTHKEY", oauthSecret), io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hosts := map[string][]string{}
+	for addr, eps := range cfg.listeners() {
+		for _, ep := range eps {
+			hosts[addr] = append(hosts[addr], ep.Host)
+		}
+	}
+	if want := map[string][]string{":8080": {"a.example.com"}, ":8081": {"b.example.com"}}; !reflect.DeepEqual(hosts, want) {
+		t.Errorf("listeners = %v, want %v", hosts, want)
+	}
+
+	// The process's own listener stays, for the health check, with no endpoint left on it.
+	cfg.Endpoints[0].Listen = ":8082"
+	if got := listenAddrs(cfg); !reflect.DeepEqual(got, []string{":8080", ":8081", ":8082"}) {
+		t.Errorf("listenAddrs = %v", got)
+	}
 }
 
 func TestParseArgsEndpoints(t *testing.T) {

@@ -43,7 +43,7 @@ func status(s *server) int {
 	r := httptest.NewRequest(http.MethodGet, "/", nil)
 	r.Header.Set("Authorization", "Bearer x.y.z")
 	w := httptest.NewRecorder()
-	s.ServeHTTP(w, r)
+	s.on(s.current.Load().cfg.Listen).ServeHTTP(w, r)
 	return w.Code
 }
 
@@ -51,6 +51,10 @@ func TestReload(t *testing.T) {
 	var discoveryErr error
 	withRestart := configFor(t, "ops")
 	withRestart.Listen = ":9999"
+	moved := configFor(t, "ops")
+	moved.Endpoints = []Endpoint{moved.Endpoint}
+	moved.Endpoint = Endpoint{Listen: moved.Listen}
+	moved.Endpoints[0].Host, moved.Endpoints[0].Listen = "api.example.com", ":8081"
 
 	for _, tc := range []struct {
 		name        string
@@ -63,6 +67,7 @@ func TestReload(t *testing.T) {
 		{"rule removed: its callers are denied", configFor(t, "ops"), nil, false, http.StatusForbidden, true},
 		{"same config", configFor(t, "eng"), nil, false, http.StatusTeapot, false},
 		{"listener change needs a restart", withRestart, nil, true, http.StatusTeapot, false},
+		{"new listener needs a restart", moved, nil, true, http.StatusTeapot, false},
 		{"discovery fails", configFor(t, "ops"), errors.New("issuer unreachable"), true, http.StatusTeapot, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

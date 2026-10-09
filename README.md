@@ -209,6 +209,22 @@ gets **404**. Each endpoint has its own issuers, so use the endpoint's own URL a
 audience: a token minted for one endpoint is then useless at another. Endpoints whose
 rules map to the same tags share one tailnet node.
 
+An endpoint can also have its own `listen` address. It is then served on that address
+only, and the other endpoints are not served there, so a firewall in front of each port
+decides who can reach which endpoint, whatever `Host` a caller sends:
+
+```yaml
+listen: :8080              # endpoints without their own listen, and the health check
+endpoints:
+  - host: api.example.com
+    # ...
+  - host: mcp.example.com
+    listen: :8081          # only this endpoint, and nothing else, answers here
+    # ...
+```
+
+`/.tsoidc/healthz` answers on every address.
+
 ## Credentials
 
 `TS_AUTHKEY` (or `TS_CLIENT_SECRET`) is read from the environment only — never from a
@@ -245,7 +261,7 @@ at whatever terminates TLS in front of it. The version and the config hash are f
 
 `kill -HUP <pid>` re-reads the flags and config file and swaps in the new endpoints and
 rules without dropping requests in flight. If the new config is invalid, or changes
-something only a restart can (`listen`, `stateDir`, `hostnamePrefix`, `idleTimeout`, the
+something only a restart can (the set of `listen` addresses, `stateDir`, `hostnamePrefix`, `idleTimeout`, the
 Tailscale credential), the old config stays in force and the error is logged; the
 `config` hash in the health check tells you whether a reload took. To catch mistakes
 before sending the signal, run `tsoidc --config tsoidc.yaml --check` first, in CI or
