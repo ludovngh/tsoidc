@@ -153,6 +153,7 @@ could match one of them without pinning one of its claims:
 | Vercel (global issuer mode) | `https://oidc.vercel.com` | `owner_id` |
 | Vercel (team issuer mode) | `https://oidc.vercel.com/<team slug>` | `owner_id` |
 | Fly.io | `https://oidc.fly.io/<org slug>` | `org_id` |
+| GitHub Enterprise Cloud | `https://token.actions.githubusercontent.com/<enterprise slug>` | `repository_owner_id`, `repository_owner`, `repository_id`, `repository` |
 
 - The pin must be **exact values**. A trailing `*` is a prefix, and the prefix one
   segment shorter is the whole platform, so a prefix never counts as a pin. Pin
@@ -168,9 +169,10 @@ could match one of them without pinning one of its claims:
   address as their gateway will issue them a token with your `aud`.
 - A claim that is only sometimes present still works as a pin, because a rule requires
   every claim it lists: a Cursor token with no `team_id` matches no rule and gets 403.
-- Vercel's team issuer mode and Fly.io name you in the issuer, but by slug. Whoever
-  registers your slug after a rename or deletion gets your exact issuer and default
-  `aud`, so tsoidc checks every issuer under those two prefixes like a shared one.
+- Vercel's team issuer mode, Fly.io and GitHub Enterprise Cloud's enterprise issuer
+  name you in the issuer, but by slug. Whoever registers your slug after a rename or
+  deletion gets your exact issuer and default `aud`, so tsoidc checks every issuer under
+  those prefixes like a shared one.
 - An issuer that names you by something that cannot be reissued — a Devin enterprise
   domain, an Entra tenant id — is not shared, so tsoidc does not check it.
 - A rule for a different issuer is unaffected as long as it says so with
