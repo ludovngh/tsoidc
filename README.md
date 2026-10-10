@@ -357,7 +357,7 @@ authorization server and tsoidc stays as it is. You need two public HTTPS names:
 protected-resource document and passes everything else to tsoidc.
 
 **1. Keycloak.** Run it with `KC_HOSTNAME=https://idp.example.com
-KC_PROXY_HEADERS=xforwarded`, then create a realm and a user. Add a client scope that
+KC_PROXY_HEADERS=xforwarded KC_HTTP_ENABLED=true` (the proxy speaks plain HTTP to it), then create a realm and a user. Add a client scope that
 puts `tsoidc` in every access token's `aud`. Then allow self-registration only for redirect
 URIs on hosts you name:
 
@@ -398,7 +398,8 @@ mcp.example.com {
 ```
 
 **3. tsoidc.** Pin the *users*, never the client: anyone can register a client, so `azp`
-says nothing about who is calling.
+says nothing about who is calling. The MCP server is an ordinary tailnet node, and your
+ACL must let `tag:mcp` reach its port.
 
 ```sh
 tsoidc --upstream http://mcp.your-tailnet.ts.net:3001 \
@@ -410,9 +411,11 @@ tsoidc --upstream http://mcp.your-tailnet.ts.net:3001 \
 
 **4. Connect.** `claude mcp add --transport http tailnet-mcp https://mcp.example.com/mcp`,
 then run `/mcp` → *Authenticate*. Claude Code finds Keycloak through the document,
-registers itself, and opens a browser for alice to sign in.
+registers itself, and opens a browser for alice to sign in. Any other Keycloak user gets a
+403 from tsoidc, which Claude Code reports as credentials *rejected on reconnect*.
 
-Run on 9 October 2026 with Claude Code 2.1.291, Keycloak 26.4.7 and Caddy 2. claude.ai
+Run end to end, to an MCP server on a tagged tailnet node, on 10 October 2026 with Claude
+Code 2.1.291, Keycloak 26.4.7 and Caddy 2. claude.ai
 connectors follow the same specification, but we have not run them against this setup.
 
 **Why not `tsidp`?** Tailscale's [tsidp] supports dynamic registration, but its access
