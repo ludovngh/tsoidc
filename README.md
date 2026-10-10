@@ -391,10 +391,13 @@ itself may bring its own claim mappers, and two of them copy a profile field the
 edit — their first name, say — into any claim, `sub` and `preferred_username` included.
 Left on, any user can sign in as any other. Removing those two mapper types closes it.
 
-**2. The proxy.** It answers the one document tsoidc does not serve. With [Caddy]:
+**2. The proxy.** It answers the one document tsoidc does not serve, and keeps Keycloak's
+admin console off the public name — whoever reaches it can create a user. With [Caddy]:
 
 ```caddyfile
 idp.example.com {
+	@admin path /admin* /realms/master*
+	respond @admin 404
 	reverse_proxy localhost:8180
 }
 mcp.example.com {
@@ -409,7 +412,8 @@ mcp.example.com {
 **3. tsoidc.** Pin the *user*, never the client: anyone can register a client, so `azp`
 and `aud` say nothing about who is calling. Pin a claim the user cannot change —
 `preferred_username`, `sub`, or `groups` from group membership you assign — and never
-`email` or `name`, which users edit themselves in Keycloak's account console. Every
+`email` or `name`, which users edit themselves in Keycloak's account console. (With
+*Email as username* on, `preferred_username` is the email too, so pin `sub` instead.) Every
 account that can sign in to the realm is then trusted as far as its claims match, so keep
 it to accounts you create and leave *User registration* off. The MCP server is an ordinary
 tailnet node, and your ACL must let `tag:mcp` reach its port.
