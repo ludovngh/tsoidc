@@ -356,10 +356,17 @@ authorization server and tsoidc stays as it is. You need two public HTTPS names:
 `idp.example.com` for Keycloak, and `mcp.example.com`, where a proxy serves the
 protected-resource document and passes everything else to tsoidc.
 
-**1. Keycloak.** Run it with `KC_HOSTNAME=https://idp.example.com
-KC_PROXY_HEADERS=xforwarded KC_HTTP_ENABLED=true` (the proxy speaks plain HTTP to it), then create a realm and a user. Add a client scope that
-puts `tsoidc` in every access token's `aud`. Then allow self-registration only for redirect
-URIs on hosts you name:
+**1. Keycloak.** Run it on port 8180, behind the proxy, which speaks plain HTTP to it:
+
+```sh
+docker run -d --name keycloak -p 127.0.0.1:8180:8080 \
+  -e KC_BOOTSTRAP_ADMIN_USERNAME=admin -e KC_BOOTSTRAP_ADMIN_PASSWORD="$ADMIN_PASSWORD" \
+  -e KC_HOSTNAME=https://idp.example.com -e KC_PROXY_HEADERS=xforwarded -e KC_HTTP_ENABLED=true \
+  quay.io/keycloak/keycloak:26.4.7 start
+```
+
+Then create a realm and a user. Add a client scope that puts `tsoidc` in every access
+token's `aud`. Then allow self-registration only for redirect URIs on hosts you name:
 
 ```sh
 kc() { docker exec keycloak /opt/keycloak/bin/kcadm.sh "$@"; }
