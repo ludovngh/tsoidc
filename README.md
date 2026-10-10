@@ -1,12 +1,24 @@
 # tsoidc
 
-**An OIDC bearer token in, a tailnet identity out.**
+**Let agents and functions that can't run Tailscale reach your tailnet.**
 
-tsoidc lets callers that are *not* on your tailnet — CI jobs, service accounts, users
-behind a browser login — reach a service that is, without handing out node keys or a
-shared API key. It verifies the caller's OIDC token, maps its claims to Tailscale
-**tags**, and forwards the request from a tailnet node wearing exactly those tags. The
-upstream sees an ordinary tailnet peer your ACL can address, and never sees the token.
+Only the callers you name get through. They arrive as a tagged tailnet peer, and
+your Tailscale access rules still decide what they can reach.
+
+tsoidc checks the identity token a caller's platform already issues — Claude
+Tag (Claude in Slack), Vercel, AWS, Google Cloud, or any OIDC issuer — maps its claims to
+Tailscale tags you wrote down, and forwards the request from a tailnet node
+wearing exactly those tags. No match is a 403. The caller runs no Tailscale
+client and holds no Tailscale secret.
+
+If your code *can* run the Tailscale client, use Tailscale's
+[Workload Identity Federation](https://tailscale.com/docs/features/workload-identity-federation)
+instead. tsoidc is for code that can't.
+
+MIT. One container, no account, nothing phones home. A hosted version exists if
+you'd rather not run it; this repo is the whole product.
+
+An OIDC bearer token in, a tailnet identity out:
 
 ```text
  caller ──Bearer <jwt>──► tsoidc ── verify ── claims → tags ── node tag:ci ──► upstream
