@@ -377,10 +377,19 @@ TH=$(kc get components -r mcp \
 kc update "components/$TH" -r mcp -s 'config."trusted-hosts"=["localhost","claude.ai"]' \
   -s 'config."host-sending-registration-request-must-match"=["false"]' \
   -s 'config."client-uris-must-match"=["true"]'
+APMT=$(kc get components -r mcp \
+  -q type=org.keycloak.services.clientregistration.policy.ClientRegistrationPolicy --fields id,name,subType \
+  | jq -r '.[] | select(.name=="Allowed Protocol Mapper Types" and .subType=="anonymous").id')
+kc update "components/$APMT" -r mcp -s 'config."allowed-protocol-mapper-types"=["oidc-sha256-pairwise-sub-mapper","oidc-address-mapper","oidc-full-name-mapper","saml-user-property-mapper","saml-role-list-mapper","saml-user-attribute-mapper"]'
 ```
 
 `localhost` is for Claude Code's redirect and `claude.ai` for its connectors. The first
 time a newly registered client signs a user in, Keycloak asks that user to consent.
+
+The last command matters as much as the rule in step 3. By default a client that registers
+itself may bring its own claim mappers, and two of them copy a profile field the user can
+edit — their first name, say — into any claim, `sub` and `preferred_username` included.
+Left on, any user can sign in as any other. Removing those two mapper types closes it.
 
 **2. The proxy.** It answers the one document tsoidc does not serve. With [Caddy]:
 
@@ -397,9 +406,13 @@ mcp.example.com {
 }
 ```
 
-**3. tsoidc.** Pin the *users*, never the client: anyone can register a client, so `azp`
-says nothing about who is calling. The MCP server is an ordinary tailnet node, and your
-ACL must let `tag:mcp` reach its port.
+**3. tsoidc.** Pin the *user*, never the client: anyone can register a client, so `azp`
+and `aud` say nothing about who is calling. Pin a claim the user cannot change —
+`preferred_username`, `sub`, or `groups` from group membership you assign — and never
+`email` or `name`, which users edit themselves in Keycloak's account console. Every
+account that can sign in to the realm is then trusted as far as its claims match, so keep
+it to accounts you create and leave *User registration* off. The MCP server is an ordinary
+tailnet node, and your ACL must let `tag:mcp` reach its port.
 
 ```sh
 tsoidc --upstream http://mcp.your-tailnet.ts.net:3001 \
