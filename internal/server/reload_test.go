@@ -9,8 +9,8 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/ludov04/tsoidc/internal/config"
-	"github.com/ludov04/tsoidc/internal/rules"
+	"github.com/ludovngh/tsoidc/internal/config"
+	"github.com/ludovngh/tsoidc/internal/rules"
 )
 
 // configFor is a valid single-endpoint config whose one rule admits group.

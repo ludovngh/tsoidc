@@ -10,8 +10,8 @@ import (
 
 	"github.com/coreos/go-oidc/v3/oidc"
 
-	"github.com/ludov04/tsoidc/internal/config"
-	"github.com/ludov04/tsoidc/internal/rules"
+	"github.com/ludovngh/tsoidc/internal/config"
+	"github.com/ludovngh/tsoidc/internal/rules"
 )
 
 // Verifier verifies bearer tokens against a fixed set of issuers. One verifier is built

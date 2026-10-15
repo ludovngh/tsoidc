@@ -14,7 +14,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/ludov04/tsoidc/internal/rules"
+	"github.com/ludovngh/tsoidc/internal/rules"
 )
 
 // fakeNodes stands in for the tailnet: each "node" answers with its tag set, and

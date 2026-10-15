@@ -22,7 +22,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/ludov04/tsoidc/internal/rules"
+	"github.com/ludovngh/tsoidc/internal/rules"
 )
 
 // Config is the whole of tsoidc's configuration. Every field of a single endpoint can be

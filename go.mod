@@ -1,4 +1,4 @@
-module github.com/ludov04/tsoidc
+module github.com/ludovngh/tsoidc
 
 go 1.26.6
 

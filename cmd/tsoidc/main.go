@@ -16,8 +16,8 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/ludov04/tsoidc/internal/config"
-	"github.com/ludov04/tsoidc/internal/server"
+	"github.com/ludovngh/tsoidc/internal/config"
+	"github.com/ludovngh/tsoidc/internal/server"
 )
 
 // version is set at build time: -ldflags "-X main.version=v1.2.3".

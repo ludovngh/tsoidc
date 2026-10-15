@@ -12,7 +12,7 @@ import (
 
 	jose "github.com/go-jose/go-jose/v4"
 
-	"github.com/ludov04/tsoidc/internal/config"
+	"github.com/ludovngh/tsoidc/internal/config"
 )
 
 // testIssuer is an OIDC provider in a box: discovery, a JWKS, and a signing key.

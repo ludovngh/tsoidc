@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ludov04/tsoidc/internal/rules"
+	"github.com/ludovngh/tsoidc/internal/rules"
 )
 
 var errPoolClosed = errors.New("pool closed")
