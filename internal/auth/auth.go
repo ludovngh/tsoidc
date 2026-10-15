@@ -1,4 +1,5 @@
-package main
+// Package auth verifies OIDC bearer tokens against a fixed set of issuers.
+package auth
 
 import (
 	"context"
@@ -8,16 +9,10 @@ import (
 	"strings"
 
 	"github.com/coreos/go-oidc/v3/oidc"
+
+	"github.com/ludov04/tsoidc/internal/config"
+	"github.com/ludov04/tsoidc/internal/rules"
 )
-
-// Claims is a verified token's payload.
-type Claims map[string]any
-
-// String reads a scalar string claim, empty if absent or not a string.
-func (c Claims) String(name string) string {
-	s, _ := c[name].(string)
-	return s
-}
 
 // Verifier verifies bearer tokens against a fixed set of issuers. One verifier is built
 // per (issuer, audience) pair: go-oidc binds a verifier to a single audience, and
@@ -30,7 +25,7 @@ type Verifier struct {
 // go-oidc, and re-fetched on key rotation). Discovery failing at boot is fatal by
 // design: a bridge that starts without being able to verify anything is worse than one
 // that does not start.
-func NewVerifier(ctx context.Context, issuers []IssuerConfig) (*Verifier, error) {
+func NewVerifier(ctx context.Context, issuers []config.Issuer) (*Verifier, error) {
 	v := &Verifier{byIssuer: make(map[string][]*oidc.IDTokenVerifier, len(issuers))}
 	for _, ic := range issuers {
 		provider, err := oidc.NewProvider(ctx, ic.Issuer)
@@ -48,7 +43,7 @@ func NewVerifier(ctx context.Context, issuers []IssuerConfig) (*Verifier, error)
 // its audiences. The issuer is read from the UNVERIFIED payload only to pick which
 // verifier to use — the chosen verifier then checks the signature, the issuer and the
 // audience for real, so a forged `iss` selects a verifier that rejects the token.
-func (v *Verifier) Verify(ctx context.Context, raw string) (Claims, error) {
+func (v *Verifier) Verify(ctx context.Context, raw string) (rules.Claims, error) {
 	iss, err := unverifiedIssuer(raw)
 	if err != nil {
 		return nil, err
@@ -65,7 +60,7 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (Claims, error) {
 			lastErr = err
 			continue
 		}
-		var claims Claims
+		var claims rules.Claims
 		if err := tok.Claims(&claims); err != nil {
 			return nil, fmt.Errorf("decode claims: %w", err)
 		}

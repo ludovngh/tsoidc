@@ -26,24 +26,25 @@ container outside it.
   Authorization: Bearer <jwt>
         │
         ▼
-  pick endpoint   main.go    by Host; unknown Host = 404
+  pick endpoint   server     by Host; unknown Host = 404
         │
         ▼
-  verify          auth.go    that endpoint's issuers: signature, iss, aud, exp; unknown issuer = 401
+  verify          auth       that endpoint's issuers: signature, iss, aud, exp; unknown issuer = 401
         │
         ▼
-  map claims      rules.go   first match wins; no match = 403
+  map claims      rules      first match wins; no match = 403
   → tag set                  pure, unit-tested
         │
         ▼
-  pick the node   pool.go    key = sorted tags; miss → tsnet joins with those tags
+  pick the node   pool       key = sorted tags; miss → tsnet joins with those tags
         │
         ▼
-  reverse proxy over node.Dial ─────────────────────────►  upstream: WhoIs(peer) → tags
+  reverse proxy   tailnet    over node.Dial ─────────────────────────►  upstream: WhoIs(peer) → tags
 ```
 
-`cli.go` and `config.go` turn flags, an optional file and the environment into a
-validated `Config`; `main.go` wires the above into an HTTP server.
+Each step is a package under `internal/`. `cmd/tsoidc` and `internal/config` turn flags,
+an optional file and the environment into a validated `Config`; `internal/server` wires
+the steps into an HTTP server.
 
 ## Decisions worth defending
 
@@ -110,7 +111,7 @@ Everything but the tailnet itself is tested without a network:
 - **The pool** with a fake join: one node per tag set, a node serving a stream is never
   reaped, and a replacement node never starts while the one it replaces is still closing.
 
-`joinTailnet` itself needs a real tailnet. `TestTailnetIdentity`, skipped unless
+`tailnet.Join` itself needs a real tailnet. `TestTailnetIdentity`, skipped unless
 `TS_TEST_*` variables are set, brings a node up under a disposable tag, dials a `tsnet`
 echo server, and asserts that the server's `WhoIs` of the peer reports that tag. That one
 assertion is the project's actual contract.

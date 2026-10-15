@@ -10,6 +10,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ludov04/tsoidc/internal/config"
+	"github.com/ludov04/tsoidc/internal/rules"
 )
 
 const oauthSecret = "tskey-client-abc-123"
@@ -45,10 +48,10 @@ func TestParseArgsFlagsOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if want := []IssuerConfig{{Issuer: "https://idp.example.com", Audiences: []string{"tsoidc"}}}; !reflect.DeepEqual(cfg.Issuers, want) {
+	if want := []config.Issuer{{Issuer: "https://idp.example.com", Audiences: []string{"tsoidc"}}}; !reflect.DeepEqual(cfg.Issuers, want) {
 		t.Errorf("issuers = %+v, want %+v", cfg.Issuers, want)
 	}
-	want := []Rule{{
+	want := []rules.Rule{{
 		Name:   "cli",
 		Claims: map[string][]string{"sub": {"alice"}, "groups": {"eng", "ops"}},
 		Tags:   []string{"tag:eng", "tag:ci"},
@@ -59,7 +62,7 @@ func TestParseArgsFlagsOnly(t *testing.T) {
 	if cfg.Listen != "localhost:8080" {
 		t.Errorf("listen = %q, want the loopback default", cfg.Listen)
 	}
-	if cfg.AuthKey != oauthSecret+"?preauthorized=true" {
+	if cfg.AuthKey != oauthSecret {
 		t.Errorf("auth key = %q", cfg.AuthKey)
 	}
 }
@@ -181,29 +184,6 @@ func TestParseArgsUsage(t *testing.T) {
 	}
 }
 
-func TestAuthKeyFromEnv(t *testing.T) {
-	if got := authKeyFromEnv(env("TS_CLIENT_SECRET", "s", "TS_AUTHKEY", "k")); got != "k" {
-		t.Errorf("got %q, want TS_AUTHKEY to take precedence", got)
-	}
-	if got := authKeyFromEnv(env("TS_CLIENT_SECRET", "s")); got != "s" {
-		t.Errorf("got %q, want TS_CLIENT_SECRET as a fallback", got)
-	}
-}
-
-func TestWithPreauthorized(t *testing.T) {
-	for in, want := range map[string]string{
-		"tskey-auth-xyz":                     "tskey-auth-xyz",
-		"tskey-client-x":                     "tskey-client-x?preauthorized=true",
-		"tskey-client-x?ephemeral=true":      "tskey-client-x?ephemeral=true&preauthorized=true",
-		"tskey-client-x?preauthorized=false": "tskey-client-x?preauthorized=false",
-		"":                                   "",
-	} {
-		if got := withPreauthorized(in); got != want {
-			t.Errorf("withPreauthorized(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
 // endpointsFile is a config with two endpoints on the given hosts, with different tags.
 func endpointsFile(hostA, hostB string) string {
 	return `
@@ -231,7 +211,7 @@ func TestListeners(t *testing.T) {
 		t.Fatal(err)
 	}
 	hosts := map[string][]string{}
-	for addr, eps := range cfg.listeners() {
+	for addr, eps := range cfg.Listeners() {
 		for _, ep := range eps {
 			hosts[addr] = append(hosts[addr], ep.Host)
 		}
@@ -242,7 +222,7 @@ func TestListeners(t *testing.T) {
 
 	// The process's own listener stays, for the health check, with no endpoint left on it.
 	cfg.Endpoints[0].Listen = ":8082"
-	if got := listenAddrs(cfg); !reflect.DeepEqual(got, []string{":8080", ":8081", ":8082"}) {
+	if got := cfg.ListenAddrs(); !reflect.DeepEqual(got, []string{":8080", ":8081", ":8082"}) {
 		t.Errorf("listenAddrs = %v", got)
 	}
 }
@@ -252,28 +232,12 @@ func TestParseArgsEndpoints(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eps := cfg.endpoints()
+	eps := cfg.ServedEndpoints()
 	if len(eps) != 2 || eps[0].Host != "a.example.com" || eps[1].Host != "b.example.com" {
 		t.Fatalf("endpoints = %+v, want hosts a.example.com and b.example.com, lowercased", eps)
 	}
-	if eps[1].upstreamURL == nil || eps[1].upstreamURL.Host != "b.ts.net" {
-		t.Errorf("endpoint b upstream = %v, want b.ts.net", eps[1].upstreamURL)
-	}
-}
-
-// The example in the repo is documentation; it must stay a valid config.
-func TestExampleConfigIsValid(t *testing.T) {
-	cfg, _, err := parseArgs([]string{"--config", "tsoidc.example.yaml"}, env("TS_AUTHKEY", oauthSecret), io.Discard)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(cfg.Rules) != 4 || len(cfg.Issuers) != 2 {
-		t.Fatalf("got %d rules and %d issuers, want 4 and 2", len(cfg.Rules), len(cfg.Issuers))
-	}
-	// The example's claimPaths rule is live, not commented, so this asserts the key
-	// decodes under KnownFields(true) rather than only that the file still parses.
-	if got := cfg.Rules[3].ClaimPaths; len(got) != 1 || len(got[0].Path) != 3 {
-		t.Errorf("claimPaths in the example did not decode: %+v", got)
+	if eps[1].Upstream != "http://b.ts.net" {
+		t.Errorf("endpoint b upstream = %q, want http://b.ts.net", eps[1].Upstream)
 	}
 }
 

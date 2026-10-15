@@ -1,4 +1,5 @@
-package main
+// Package tailnet joins the tailnet as a tagged tsnet node and proxies through it.
+package tailnet
 
 import (
 	"context"
@@ -10,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"path/filepath"
 	"regexp"
@@ -17,22 +19,24 @@ import (
 	"time"
 
 	"tailscale.com/tsnet"
+
+	"github.com/ludov04/tsoidc/internal/config"
+	"github.com/ludov04/tsoidc/internal/rules"
 )
 
-// joinTailnet returns the joinFunc that brings nodes up with tsnet. A failure here is
+// Join returns the pool.JoinFunc that brings nodes up with tsnet. A failure here is
 // almost always the tailnet policy: the tag has no tagOwners entry, or the OAuth client
 // is not allowed to apply it. The error carries Tailscale's own message.
-func joinTailnet(cfg Config, log *slog.Logger) joinFunc {
+func Join(cfg config.Config, log *slog.Logger) func(ctx context.Context, tags []string) (http.RoundTripper, io.Closer, error) {
+	prefix, stateDir, authKey := cfg.HostnamePrefix, cfg.StateDir, withPreauthorized(cfg.AuthKey)
 	return func(ctx context.Context, tags []string) (http.RoundTripper, io.Closer, error) {
-		hostname := nodeHostname(cfg.HostnamePrefix, tags)
+		hostname := nodeHostname(prefix, tags)
 		srv := &tsnet.Server{
 			Hostname: hostname,
-			Dir:      filepath.Join(cfg.StateDir, hostname),
-			// Given an OAuth client secret, tsnet mints a single-use, ephemeral key carrying
-			// AdvertiseTags itself, so nothing long-lived is minted and nothing has to be
-			// revoked when a node goes away. Given a tagged auth key, AdvertiseTags must be
-			// tags that key may apply, and a mismatch fails here rather than silently.
-			AuthKey:       cfg.AuthKey,
+			Dir:      filepath.Join(stateDir, hostname),
+			// A tagged auth key fails here unless AdvertiseTags are tags it may apply; an
+			// OAuth secret mints a single-use key carrying them (see config.Config.AuthKey).
+			AuthKey:       authKey,
 			AdvertiseTags: tags,
 			Ephemeral:     true, // the node deregisters itself when this process lets go of it
 			UserLogf: func(f string, a ...any) {
@@ -62,10 +66,10 @@ func newTransport(dial func(ctx context.Context, network, addr string) (net.Conn
 	}
 }
 
-// proxy sends this endpoint's requests out through a node's transport.
-func (ep Endpoint) proxy(log *slog.Logger) func(http.RoundTripper) http.Handler {
+// Proxy sends requests to upstream through whichever node's transport it is given.
+func Proxy(upstream *url.URL, passAuthorization bool, log *slog.Logger) func(http.RoundTripper) http.Handler {
 	return func(transport http.RoundTripper) http.Handler {
-		return newReverseProxy(ep.upstreamURL, ep.PassAuthorization, transport, log)
+		return newReverseProxy(upstream, passAuthorization, transport, log)
 	}
 }
 
@@ -77,12 +81,9 @@ func newReverseProxy(upstream *url.URL, passAuthorization bool, transport http.R
 			if !passAuthorization {
 				r.Out.Header.Del("Authorization")
 			}
-			// Drop caller-supplied forwarding headers rather than passing them on: the
-			// upstream's notion of who is calling comes from the tailnet, and a header it
-			// might trust instead should not be attacker-settable through this hop.
-			// ReverseProxy already strips these when Rewrite is set; deleting them here keeps
-			// the guarantee if this ever moves to Director, which does not.
-			for _, h := range []string{"X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "Forwarded"} {
+			// The upstream identifies callers by tailnet peer, so no caller-set header may claim
+			// otherwise. Rewrite strips these already; Director would not, so delete them anyway.
+			for _, h := range forwardingHeaders {
 				r.Out.Header.Del(h)
 			}
 		},
@@ -97,12 +98,14 @@ func newReverseProxy(upstream *url.URL, passAuthorization bool, transport http.R
 	}
 }
 
+var forwardingHeaders = []string{"X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "Forwarded"}
+
 var notHostname = regexp.MustCompile(`[^a-z0-9-]+`)
 
 // nodeHostname is readable in the admin console, and unique per tag set: the readable
 // part is lossy, and the name also picks the node's state dir.
 func nodeHostname(prefix string, tags []string) string {
-	key := tagKey(tags)
+	key := rules.TagKey(tags)
 	sum := sha256.Sum256([]byte(key))
 	suffix := "-" + hex.EncodeToString(sum[:4])
 
@@ -112,9 +115,23 @@ func nodeHostname(prefix string, tags []string) string {
 	return readable + suffix
 }
 
-func firstIP[T fmt.Stringer](ips []T) string {
+func firstIP(ips []netip.Addr) string {
 	if len(ips) == 0 {
 		return ""
 	}
 	return ips[0].String()
+}
+
+// withPreauthorized makes the keys tsnet mints from an OAuth secret pre-authorized.
+// tsnet defaults them to ephemeral (what we want) but not pre-authorized, and a node
+// waiting on manual approval in a tailnet with device approval on looks like a hang.
+// An explicit `preauthorized=` on the secret is left alone.
+func withPreauthorized(key string) string {
+	if !strings.HasPrefix(key, "tskey-client-") || strings.Contains(key, "preauthorized=") {
+		return key
+	}
+	if strings.Contains(key, "?") {
+		return key + "&preauthorized=true"
+	}
+	return key + "?preauthorized=true"
 }

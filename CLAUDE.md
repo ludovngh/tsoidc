@@ -3,7 +3,7 @@
 A reverse proxy that verifies an OIDC bearer token, maps its claims to Tailscale tags,
 and forwards the request from a `tsnet` node wearing exactly those tags. It is an
 identity broker: a bug here hands a caller someone else's tailnet identity. Read
-[ARCHITECTURE.md](ARCHITECTURE.md) for why it is shaped this way.
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for why it is shaped this way.
 
 ## Open source first
 
@@ -39,17 +39,20 @@ TS_TEST_AUTHKEY=… TS_TEST_TAG=tag:… go test -run TestTailnetIdentity ./...  
 
 ## Layout
 
-One `package main`, deliberately flat until someone needs to embed it.
+One binary; the request path is split into internal packages that import in one
+direction: `rules` ← `config` ← `auth`, `tailnet`; `rules` ← `pool`; `server` on top.
 
-| File | Owns |
+| Path | Owns |
 |---|---|
-| `cli.go` | flags + file + env → `Config` |
-| `config.go` | `Config`, defaults, file loading, validation |
-| `auth.go` | OIDC verification |
-| `rules.go` | claims → tags (pure) |
-| `pool.go` | one node per tag set: bring-up, in-flight counting, idle reaping |
-| `tailnet.go` | joining with `tsnet`, and the per-node reverse proxy |
-| `main.go` | HTTP server, reload, routing by `Host`, and the request path |
+| `cmd/tsoidc` | `main`, flags + file + env → `Config` |
+| `internal/config` | `Config`, defaults, file loading, validation, shared issuers |
+| `internal/rules` | claims → tags (pure), `TagKey` |
+| `internal/auth` | OIDC verification |
+| `internal/pool` | one node per tag set: bring-up, in-flight counting, idle reaping |
+| `internal/tailnet` | joining with `tsnet`, and the per-node reverse proxy |
+| `internal/server` | HTTP server, reload, routing by `Host`, and the request path |
+| `examples/` | `tsoidc.example.yaml`, kept valid by `TestExampleConfigIsValid` |
+| `docs/` | `ARCHITECTURE.md` |
 
 ## Invariants
 
@@ -58,7 +61,7 @@ tests pass.
 
 1. **One `http.Transport` per node, never shared.** The dialer is the identity; a
    shared transport pools connections across identities.
-2. **Pool key is the sorted tag set** (`tagKey`). Different tag sets never share a node.
+2. **Pool key is the sorted tag set** (`rules.TagKey`). Different tag sets never share a node.
 3. **No match is a deny.** No default rule, no fallback identity, no "allow if no rules",
    no fallback endpoint for an unknown `Host`.
 4. **Tags are a closed set from config.** Never derived from a claim, header or path.
@@ -83,7 +86,7 @@ tests pass.
   what the code does.
 - Tests are table-driven and need no network. Security decisions get a test for the
   deny path, not just the allow path.
-- User-visible behaviour changes update `README.md`, and `tsoidc.example.yaml` if the
+- User-visible behaviour changes update `README.md`, and `examples/tsoidc.example.yaml` if the
   config schema changes (`TestExampleConfigIsValid` enforces the latter).
 
 ## Reviewing a PR
@@ -91,7 +94,7 @@ tests pass.
 Report, in this order of importance:
 
 1. **Breaks an invariant above.** Always, with the invariant's number.
-2. **Correctness:** races in `pool.go` (fields read after `ready` must be written
+2. **Correctness:** races in `internal/pool` (fields read after `ready` must be written
    before it closes, or under `p.mu`), leaked nodes or goroutines, wrong HTTP status,
    error paths that fail open.
 3. **Missing tests** for a new decision or a new deny path.

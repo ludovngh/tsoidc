@@ -1,4 +1,4 @@
-package main
+package server
 
 import (
 	"context"
@@ -8,35 +8,38 @@ import (
 	"os"
 	"syscall"
 	"testing"
+
+	"github.com/ludov04/tsoidc/internal/config"
+	"github.com/ludov04/tsoidc/internal/rules"
 )
 
 // configFor is a valid single-endpoint config whose one rule admits group.
-func configFor(t *testing.T, group string) Config {
+func configFor(t *testing.T, group string) config.Config {
 	t.Helper()
-	cfg := defaultConfig()
+	cfg := config.Default()
 	cfg.Upstream = "http://api.ts.net"
-	cfg.Issuers = []IssuerConfig{{Issuer: "https://idp.example.com", Audiences: []string{"tsoidc"}}}
-	cfg.Rules = []Rule{{Name: group, Claims: map[string][]string{"groups": {group}}, Tags: []string{"tag:" + group}}}
+	cfg.Issuers = []config.Issuer{{Issuer: "https://idp.example.com", Audiences: []string{"tsoidc"}}}
+	cfg.Rules = []rules.Rule{{Name: group, Claims: map[string][]string{"groups": {group}}, Tags: []string{"tag:" + group}}}
 	cfg.AuthKey = oauthSecret
-	if err := cfg.validate(); err != nil {
+	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}
 	return cfg
 }
 
-func newTestServer(t *testing.T, cfg Config, verifierErr *error) (*server, *recordingPool) {
+func newTestServer(t *testing.T, cfg config.Config, verifierErr *error) (*server, *recordingPool) {
 	t.Helper()
-	pool := &recordingPool{}
-	s := &server{pool: pool, log: discard, newVerifier: func(context.Context, []IssuerConfig) (tokenVerifier, error) {
+	rec := &recordingPool{}
+	s := &server{pool: rec, log: discard, newVerifier: func(context.Context, []config.Issuer) (tokenVerifier, error) {
 		if *verifierErr != nil {
 			return nil, *verifierErr
 		}
-		return fakeVerifier{claims: Claims{"groups": []any{"eng"}}}, nil
+		return fakeVerifier{claims: rules.Claims{"groups": []any{"eng"}}}, nil
 	}}
 	if err := s.apply(context.Background(), cfg); err != nil {
 		t.Fatal(err)
 	}
-	return s, pool
+	return s, rec
 }
 
 func status(s *server) int {
@@ -52,13 +55,13 @@ func TestReload(t *testing.T) {
 	withRestart := configFor(t, "ops")
 	withRestart.Listen = ":9999"
 	moved := configFor(t, "ops")
-	moved.Endpoints = []Endpoint{moved.Endpoint}
-	moved.Endpoint = Endpoint{Listen: moved.Listen}
+	moved.Endpoints = []config.Endpoint{moved.Endpoint}
+	moved.Endpoint = config.Endpoint{Listen: moved.Listen}
 	moved.Endpoints[0].Host, moved.Endpoints[0].Listen = "api.example.com", ":8081"
 
 	for _, tc := range []struct {
 		name        string
-		next        Config
+		next        config.Config
 		discovery   error
 		wantErr     bool
 		wantStatus  int // for a caller in group eng, after the reload
@@ -100,12 +103,12 @@ func TestReloadOnSignal(t *testing.T) {
 	defer cancel()
 
 	type loaded struct {
-		cfg Config
+		cfg config.Config
 		err error
 	}
 	hup := make(chan os.Signal)
 	loads := make(chan loaded, 1)
-	go s.reloadOn(ctx, hup, func() (Config, error) { l := <-loads; return l.cfg, l.err })
+	go s.reloadOn(ctx, hup, func() (config.Config, error) { l := <-loads; return l.cfg, l.err })
 
 	before := s.version()
 	broken := loaded{err: errors.New("config file does not parse")}

@@ -1,24 +1,29 @@
-package main
+// Package rules maps verified token claims to the tailnet tag set a caller borrows.
+// Everything here is pure: no I/O, no clock, no network.
+package rules
 
 import (
 	"errors"
 	"fmt"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 )
+
+// Claims is a verified token's payload.
+type Claims map[string]any
+
+// String reads a scalar string claim, empty if absent or not a string.
+func (c Claims) String(name string) string {
+	s, _ := c[name].(string)
+	return s
+}
 
 // validTag is the shape Tailscale accepts for a tag name.
 var validTag = regexp.MustCompile(`^tag:[A-Za-z0-9][A-Za-z0-9-]*$`)
 
 // Rule maps a set of claim constraints to the tailnet tags a matching caller borrows.
-//
-// Tags are a CLOSED set, written out here. It is tempting to template them from a claim
-// ("tag:user-{{.email}}"), but a tag that the tailnet policy does not own cannot be
-// applied — so a templated tag turns a config error into a runtime 502, and turns a
-// claim an issuer controls into a request for privileges. Every identity this bridge can
-// borrow is therefore visible in this file, and grantable in the policy file beside it.
+// Tags are a closed set, never templated from a claim: see docs/ARCHITECTURE.md.
 type Rule struct {
 	Name string `yaml:"name"`
 
@@ -89,27 +94,24 @@ func (r Rule) values(claim string) ([]string, bool) {
 // far; the cap keeps a config typo from describing a walk nobody can read.
 const maxClaimPathDepth = 8
 
-func (r Rule) validate() error {
+// Validate rejects a rule that would match every token or name a malformed tag.
+func (r Rule) Validate() error {
 	cs := r.constraints()
 	if len(cs) == 0 {
 		return fmt.Errorf("claims must not be empty — a rule with no constraints matches every token")
 	}
-	seen := map[string]bool{}
-	for _, c := range cs {
+	for i, c := range cs {
 		if err := validClaimPath(c.path); err != nil {
 			return err
 		}
 		if len(c.values) == 0 {
 			return fmt.Errorf("claim %q has no values", claimPathName(c.path))
 		}
-		// claims: {sub: …} and claimPaths: [{path: [sub]}] normalise to the same path, so
-		// this also catches one claim constrained from both. NUL cannot appear in a YAML
-		// scalar, so joining on it cannot make two different paths collide.
-		key := strings.Join(c.path, "\x00")
-		if seen[key] {
+		// constraints are sorted, so a claim constrained twice — including once from claims
+		// and once from claimPaths — sits next to itself.
+		if i > 0 && slices.Equal(cs[i-1].path, c.path) {
 			return fmt.Errorf("claim %q is constrained twice", claimPathName(c.path))
 		}
-		seen[key] = true
 	}
 	if len(r.Tags) == 0 {
 		return fmt.Errorf("tags must not be empty")
@@ -137,7 +139,7 @@ func Match(rules []Rule, c Claims) (Rule, bool) {
 func (r Rule) matches(c Claims) bool {
 	cs := r.constraints()
 	if len(cs) == 0 {
-		return false // fail closed; validate() rejects this at load, belt and braces
+		return false // fail closed; Validate rejects this at load, belt and braces
 	}
 	for _, k := range cs {
 		v, ok := resolve(c, k.path)
@@ -205,24 +207,17 @@ func claimPathName(path []string) string {
 	return fmt.Sprintf("%q", path)
 }
 
-// claimMatches handles the two shapes a claim value takes in practice: a scalar
+// claimMatches handles the two shapes a JSON claim value takes in practice: a scalar
 // ("sub": "alice@example.com") and a list ("groups": ["eng", "oncall"]).
 func claimMatches(v any, allowed []string) bool {
 	switch t := v.(type) {
 	case string:
 		return matchOne(t, allowed)
 	case []any:
-		for _, e := range t {
-			if s, ok := e.(string); ok && matchOne(s, allowed) {
-				return true
-			}
-		}
-	case []string:
-		for _, s := range t {
-			if matchOne(s, allowed) {
-				return true
-			}
-		}
+		return slices.ContainsFunc(t, func(e any) bool {
+			s, ok := e.(string)
+			return ok && matchOne(s, allowed)
+		})
 	}
 	return false
 }
@@ -231,25 +226,29 @@ func claimMatches(v any, allowed []string) bool {
 // not a full glob: this decides which identity a caller borrows, and a "*" in the middle
 // of a pattern is a class of surprise a security decision should not carry.
 func matchOne(val string, allowed []string) bool {
-	for _, a := range allowed {
-		if p, ok := strings.CutSuffix(a, "*"); ok {
-			if strings.HasPrefix(val, p) {
-				return true
-			}
-			continue
+	return slices.ContainsFunc(allowed, func(a string) bool {
+		if prefix, wild := strings.CutSuffix(a, "*"); wild {
+			return strings.HasPrefix(val, prefix)
 		}
-		if val == a {
-			return true
-		}
-	}
-	return false
+		return val == a
+	})
 }
 
-// tagKey is the stable identity of a tag SET: sorted and comma-joined. It keys the node
+// TagKey is the stable identity of a tag SET: sorted and comma-joined. It keys the node
 // pool, and it is also how Tailscale itself names a tagged node's identity, so two rules
 // naming the same tags in a different order share one node rather than racing for two.
-func tagKey(tags []string) string {
-	c := append([]string(nil), tags...)
-	sort.Strings(c)
-	return strings.Join(c, ",")
+func TagKey(tags []string) string {
+	return strings.Join(slices.Sorted(slices.Values(tags)), ",")
+}
+
+// CanMatchIssuer reports whether the rule's iss constraint, if any, admits iss.
+func (r Rule) CanMatchIssuer(iss string) bool {
+	allowed, constrained := r.values("iss")
+	return !constrained || matchOne(iss, allowed) || matchOne(iss+"/", allowed)
+}
+
+// PinsExactly reports whether the top-level claim is constrained to exact values only.
+func (r Rule) PinsExactly(claim string) bool {
+	vals, ok := r.values(claim)
+	return ok && len(vals) > 0 && !slices.ContainsFunc(vals, func(v string) bool { return strings.HasSuffix(v, "*") })
 }
