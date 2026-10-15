@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"github.com/ludov04/tsoidc/internal/config"
+	"github.com/ludov04/tsoidc/internal/rules"
 )
 
 const usageHeader = `tsoidc — an OIDC bearer token in, a tailnet identity out.
@@ -28,23 +31,21 @@ Flags:
 // errUsage reports a command line the flag package has already explained to the user.
 var errUsage = errors.New("usage")
 
-// cliFlags are the flags that do not map one-to-one onto a Config field.
-type cliFlags struct {
-	config    string
-	issuer    string
-	audiences stringList
-	allow     stringList
-	tags      stringList
-	logJSON   bool
-	check     bool
-	version   bool
-}
-
 // options are the command line's choices about how to run, as opposed to what to serve.
 type options struct {
 	logJSON bool
 	check   bool // validate and exit; see parseArgs
 	version bool
+}
+
+// cliFlags are the flags that do not map one-to-one onto a Config field.
+type cliFlags struct {
+	options
+	config    string
+	issuer    string
+	audiences stringList
+	allow     stringList
+	tags      stringList
 }
 
 // parseArgs turns the command line and environment into a validated Config.
@@ -56,46 +57,45 @@ type options struct {
 // With --check and no credential in the environment, the checks that need one are
 // skipped, so a config can be linted where the secret is not available. Serving always
 // requires it.
-func parseArgs(args []string, getenv func(string) string, stderr io.Writer) (Config, options, error) {
-	scratch := defaultConfig()
+func parseArgs(args []string, getenv func(string) string, stderr io.Writer) (config.Config, options, error) {
+	scratch := config.Default()
 	first, cli := newFlagSet(&scratch, stderr)
 	if err := first.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			return Config{}, options{}, err
+			return config.Config{}, options{}, err
 		}
-		return Config{}, options{}, errUsage
+		return config.Config{}, options{}, errUsage
 	}
 	if first.NArg() > 0 {
-		return Config{}, options{}, fmt.Errorf("unexpected argument %q", first.Arg(0))
+		return config.Config{}, options{}, fmt.Errorf("unexpected argument %q", first.Arg(0))
 	}
 
 	if cli.version {
-		return Config{}, options{version: true}, nil
+		return config.Config{}, cli.options, nil
 	}
 
-	cfg := defaultConfig()
+	cfg := config.Default()
 	if cli.config != "" {
-		if err := loadFile(cli.config, &cfg); err != nil {
-			return Config{}, options{}, err
+		if err := config.LoadFile(cli.config, &cfg); err != nil {
+			return config.Config{}, options{}, err
 		}
 	}
 	second, cli := newFlagSet(&cfg, io.Discard)
 	if err := second.Parse(args); err != nil {
-		return Config{}, options{}, err // unreachable: same args, same flags as the first pass
+		return config.Config{}, options{}, err // unreachable: same args, same flags as the first pass
 	}
 	if err := cli.apply(&cfg); err != nil {
-		return Config{}, options{}, err
+		return config.Config{}, options{}, err
 	}
 
-	cfg.AuthKey = withPreauthorized(authKeyFromEnv(getenv))
-	opts := options{logJSON: cli.logJSON, check: cli.check}
-	if opts.check && cfg.AuthKey == "" {
-		return cfg, opts, cfg.validateEndpoints()
+	cfg.AuthKey = config.AuthKeyFromEnv(getenv)
+	if cli.check && cfg.AuthKey == "" {
+		return cfg, cli.options, cfg.ValidateEndpoints()
 	}
-	return cfg, opts, cfg.validate()
+	return cfg, cli.options, cfg.Validate()
 }
 
-func newFlagSet(cfg *Config, out io.Writer) (*flag.FlagSet, *cliFlags) {
+func newFlagSet(cfg *config.Config, out io.Writer) (*flag.FlagSet, *cliFlags) {
 	cli := &cliFlags{}
 	fs := flag.NewFlagSet("tsoidc", flag.ContinueOnError)
 	fs.SetOutput(out)
@@ -124,7 +124,7 @@ func newFlagSet(cfg *Config, out io.Writer) (*flag.FlagSet, *cliFlags) {
 // apply turns --issuer/--audience into the issuer and --allow/--tag into the rule. Each
 // pair comes either from flags or from the file, never both: merging two sources of
 // rules would make "which rule matched" a question about precedence.
-func (f *cliFlags) apply(cfg *Config) error {
+func (f *cliFlags) apply(cfg *config.Config) error {
 	if f.issuer != "" || len(f.audiences) > 0 {
 		if f.issuer == "" {
 			return errors.New("--audience needs --issuer")
@@ -132,7 +132,7 @@ func (f *cliFlags) apply(cfg *Config) error {
 		if len(cfg.Issuers) > 0 {
 			return errors.New("--issuer conflicts with issuers in the config file; use one or the other")
 		}
-		cfg.Issuers = []IssuerConfig{{Issuer: f.issuer, Audiences: f.audiences}}
+		cfg.Issuers = []config.Issuer{{Issuer: f.issuer, Audiences: f.audiences}}
 	}
 
 	if len(f.allow) > 0 || len(f.tags) > 0 {
@@ -143,7 +143,7 @@ func (f *cliFlags) apply(cfg *Config) error {
 		if err != nil {
 			return err
 		}
-		cfg.Rules = []Rule{{Name: "cli", Claims: claims, Tags: f.tags}}
+		cfg.Rules = []rules.Rule{{Name: "cli", Claims: claims, Tags: f.tags}}
 	}
 	return nil
 }

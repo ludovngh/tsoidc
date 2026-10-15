@@ -1,29 +1,31 @@
-package main
+package config
 
 import (
 	"strings"
 	"testing"
+
+	"github.com/ludov04/tsoidc/internal/rules"
 )
 
 // A nested path is not a shared-issuer pin. Matching on a path's last segment would let a
 // rule constraining some other object's "repository" member pass GitHub's pin check while
 // matching every repository on GitHub.
 func TestNestedPathIsNotASharedIssuerPin(t *testing.T) {
-	github := []IssuerConfig{{Issuer: "https://token.actions.githubusercontent.com", Audiences: []string{"x"}}}
+	github := []Issuer{{Issuer: "https://token.actions.githubusercontent.com", Audiences: []string{"x"}}}
 
-	nested := Rule{
+	nested := rules.Rule{
 		Name:       "nested-pin",
-		ClaimPaths: []ClaimPath{{Path: []string{"x", "repository"}, Values: []string{"acme/api"}}},
+		ClaimPaths: []rules.ClaimPath{{Path: []string{"x", "repository"}, Values: []string{"acme/api"}}},
 		Tags:       []string{"tag:x"},
 	}
-	if err := nested.pinsSharedIssuers(github); err == nil {
+	if err := pinsSharedIssuers(nested, github); err == nil {
 		t.Error("a nested path ending in repository passed GitHub's pin check")
 	}
 
 	// The same nested constraint is fine once the customer claim is pinned at the top level.
 	pinned := nested
 	pinned.Claims = map[string][]string{"repository_owner_id": {"1234567"}}
-	if err := pinned.pinsSharedIssuers(github); err != nil {
+	if err := pinsSharedIssuers(pinned, github); err != nil {
 		t.Errorf("pinned rule rejected: %v", err)
 	}
 }
@@ -33,7 +35,7 @@ func TestSharedIssuerPinsAreSingleSegmentClaims(t *testing.T) {
 	for _, table := range []map[string][]string{sharedIssuers, slugIssuers} {
 		for iss, pins := range table {
 			for _, pin := range pins {
-				if err := validClaimPath([]string{pin}); err != nil {
+				if err := (rules.Rule{Claims: map[string][]string{pin: {"x"}}, Tags: []string{"tag:x"}}).Validate(); err != nil {
 					t.Errorf("%s pin %q: %v", iss, pin, err)
 				}
 			}
@@ -54,17 +56,17 @@ func TestPinsSharedIssuers(t *testing.T) {
 	const github = "https://token.actions.githubusercontent.com"
 	const anthropic = "https://identity.anthropic.com/agents"
 	const idp = "https://idp.example.com"
-	issuers := func(urls ...string) []IssuerConfig {
-		out := make([]IssuerConfig, len(urls))
+	issuers := func(urls ...string) []Issuer {
+		out := make([]Issuer, len(urls))
 		for i, u := range urls {
-			out[i] = IssuerConfig{Issuer: u, Audiences: []string{"x"}}
+			out[i] = Issuer{Issuer: u, Audiences: []string{"x"}}
 		}
 		return out
 	}
 
 	for _, tc := range []struct {
 		name    string
-		issuers []IssuerConfig
+		issuers []Issuer
 		claims  map[string][]string
 		ok      bool
 	}{
@@ -126,7 +128,7 @@ func TestPinsSharedIssuers(t *testing.T) {
 		{"a lookalike host is not fly", issuers("https://oidc.fly.io.example.com"), map[string][]string{"sub": {"alice"}}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := Rule{Claims: tc.claims, Tags: []string{"tag:x"}}.pinsSharedIssuers(tc.issuers)
+			err := pinsSharedIssuers(rules.Rule{Claims: tc.claims, Tags: []string{"tag:x"}}, tc.issuers)
 			if (err == nil) != tc.ok {
 				t.Fatalf("pinsSharedIssuers() = %v, want ok=%v", err, tc.ok)
 			}
@@ -134,5 +136,35 @@ func TestPinsSharedIssuers(t *testing.T) {
 				t.Errorf("error %q does not say why", err)
 			}
 		})
+	}
+}
+
+func TestAuthKeyFromEnv(t *testing.T) {
+	env := func(kv map[string]string) func(string) string { return func(k string) string { return kv[k] } }
+	if got := AuthKeyFromEnv(env(map[string]string{"TS_CLIENT_SECRET": "s", "TS_AUTHKEY": "k"})); got != "k" {
+		t.Errorf("got %q, want TS_AUTHKEY to take precedence", got)
+	}
+	if got := AuthKeyFromEnv(env(map[string]string{"TS_CLIENT_SECRET": "s"})); got != "s" {
+		t.Errorf("got %q, want TS_CLIENT_SECRET as a fallback", got)
+	}
+}
+
+// The example in the repo is documentation; it must stay a valid config.
+func TestExampleConfigIsValid(t *testing.T) {
+	cfg := Default()
+	if err := LoadFile("../../examples/tsoidc.example.yaml", &cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg.AuthKey = "tskey-client-abc-123"
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Rules) != 4 || len(cfg.Issuers) != 2 {
+		t.Fatalf("got %d rules and %d issuers, want 4 and 2", len(cfg.Rules), len(cfg.Issuers))
+	}
+	// The example's claimPaths rule is live, not commented, so this asserts the key
+	// decodes under KnownFields(true) rather than only that the file still parses.
+	if got := cfg.Rules[3].ClaimPaths; len(got) != 1 || len(got[0].Path) != 3 {
+		t.Errorf("claimPaths in the example did not decode: %+v", got)
 	}
 }

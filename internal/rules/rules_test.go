@@ -1,8 +1,6 @@
-package main
+package rules
 
 import (
-	"regexp"
-	"strings"
 	"testing"
 )
 
@@ -167,8 +165,8 @@ func TestRuleValidateClaimPath(t *testing.T) {
 		{"wildcard in a flat claim name", Rule{Claims: map[string][]string{"a*": {"a"}}, Tags: []string{"tag:x"}}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := tc.rule.validate(); (err == nil) != tc.ok {
-				t.Fatalf("validate() = %v, want ok=%v", err, tc.ok)
+			if err := tc.rule.Validate(); (err == nil) != tc.ok {
+				t.Fatalf("Validate() = %v, want ok=%v", err, tc.ok)
 			}
 		})
 	}
@@ -208,8 +206,8 @@ func TestRuleValidate(t *testing.T) {
 		{"empty tag name", Rule{Claims: map[string][]string{"sub": {"a"}}, Tags: []string{"tag:"}}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := tc.rule.validate(); (err == nil) != tc.ok {
-				t.Fatalf("validate() = %v, want ok=%v", err, tc.ok)
+			if err := tc.rule.Validate(); (err == nil) != tc.ok {
+				t.Fatalf("Validate() = %v, want ok=%v", err, tc.ok)
 			}
 		})
 	}
@@ -217,37 +215,7 @@ func TestRuleValidate(t *testing.T) {
 
 // Two rules naming the same tags in a different order must share one node.
 func TestTagKeyIsOrderIndependent(t *testing.T) {
-	if a, b := tagKey([]string{"tag:b", "tag:a"}), tagKey([]string{"tag:a", "tag:b"}); a != b {
+	if a, b := TagKey([]string{"tag:b", "tag:a"}), TagKey([]string{"tag:a", "tag:b"}); a != b {
 		t.Fatalf("%q != %q", a, b)
-	}
-}
-
-func TestNodeHostname(t *testing.T) {
-	got := nodeHostname("tsoidc", []string{"tag:tsoidc-eng", "tag:admin"})
-	if !strings.HasPrefix(got, "tsoidc-admin-tsoidc-eng-") {
-		t.Errorf("got %q, want the tags readable in it", got)
-	}
-	if again := nodeHostname("tsoidc", []string{"tag:admin", "tag:tsoidc-eng"}); again != got {
-		t.Errorf("tag order changed the name: %q vs %q", again, got)
-	}
-}
-
-// The name picks the state dir, so two tag sets must never share one.
-func TestNodeHostnameIsUniquePerTagSet(t *testing.T) {
-	long := strings.Repeat("x", 60)
-	for _, pair := range [][2][]string{
-		{{"tag:a-b"}, {"tag:a", "tag:b"}},
-		{{"tag:Eng"}, {"tag:eng"}},
-		{{"tag:" + long + "1"}, {"tag:" + long + "2"}},
-	} {
-		a, b := nodeHostname("tsoidc", pair[0]), nodeHostname("tsoidc", pair[1])
-		if a == b {
-			t.Errorf("%v and %v both named %q", pair[0], pair[1], a)
-		}
-		for _, name := range []string{a, b} {
-			if len(name) > 63 || !regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`).MatchString(name) {
-				t.Errorf("%q is not a valid hostname", name)
-			}
-		}
 	}
 }

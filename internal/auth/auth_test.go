@@ -1,4 +1,4 @@
-package main
+package auth
 
 import (
 	"context"
@@ -11,6 +11,8 @@ import (
 	"time"
 
 	jose "github.com/go-jose/go-jose/v4"
+
+	"github.com/ludov04/tsoidc/internal/config"
 )
 
 // testIssuer is an OIDC provider in a box: discovery, a JWKS, and a signing key.
@@ -72,7 +74,7 @@ func (is *testIssuer) sign(t *testing.T, claims map[string]any) string {
 
 func TestVerify(t *testing.T) {
 	trusted, other := newTestIssuer(t), newTestIssuer(t)
-	v, err := NewVerifier(context.Background(), []IssuerConfig{
+	v, err := NewVerifier(context.Background(), []config.Issuer{
 		{Issuer: trusted.URL, Audiences: []string{"other-service", "tsoidc"}},
 	})
 	if err != nil {
@@ -111,7 +113,7 @@ func TestVerify(t *testing.T) {
 func TestNewVerifierFailsWhenDiscoveryFails(t *testing.T) {
 	is := newTestIssuer(t)
 	is.Close()
-	if _, err := NewVerifier(context.Background(), []IssuerConfig{{Issuer: is.URL, Audiences: []string{"x"}}}); err == nil {
+	if _, err := NewVerifier(context.Background(), []config.Issuer{{Issuer: is.URL, Audiences: []string{"x"}}}); err == nil {
 		t.Fatal("started without being able to verify anything")
 	}
 }

@@ -1,4 +1,4 @@
-package main
+package server
 
 import (
 	"bufio"
@@ -17,16 +17,34 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/ludov04/tsoidc/internal/config"
+	"github.com/ludov04/tsoidc/internal/pool"
+	"github.com/ludov04/tsoidc/internal/rules"
+	"github.com/ludov04/tsoidc/internal/tailnet"
 )
 
-var discard = slog.New(slog.NewTextHandler(io.Discard, nil))
+const oauthSecret = "tskey-client-abc-123"
+
+var discard = slog.New(slog.DiscardHandler)
+
+// eventually polls cond, for state that changes in a goroutine the test does not own.
+func eventually(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		if cond() {
+			return
+		}
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
 
 type fakeVerifier struct {
-	claims Claims
+	claims rules.Claims
 	err    error
 }
 
-func (f fakeVerifier) Verify(context.Context, string) (Claims, error) { return f.claims, f.err }
+func (f fakeVerifier) Verify(context.Context, string) (rules.Claims, error) { return f.claims, f.err }
 
 // recordingPool records which tags it was asked to egress as.
 type recordingPool struct {
@@ -34,17 +52,39 @@ type recordingPool struct {
 	err  error
 }
 
-func (p *recordingPool) Serve(w http.ResponseWriter, r *http.Request, tags []string, _ func(http.RoundTripper) http.Handler) error {
+// teapot answers every request, standing in for the upstream behind a node.
+var teapot = roundTripperFunc(func(*http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusTeapot, Header: http.Header{}, Body: http.NoBody}, nil
+})
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func (p *recordingPool) Serve(_ context.Context, tags []string, use func(http.RoundTripper)) error {
 	p.tags = append(p.tags, tags)
 	if p.err != nil {
 		return p.err
 	}
-	w.WriteHeader(http.StatusTeapot)
+	use(teapot)
 	return nil
 }
 
+var engRules = []rules.Rule{{Name: "eng", Claims: map[string][]string{"groups": {"eng"}}, Tags: []string{"tag:eng"}}}
+
+// newLocalPool is a real pool whose nodes dial directly instead of joining a tailnet.
+func newLocalPool(t *testing.T, joins *atomic.Int32) *pool.Pool {
+	p := pool.New(time.Minute, func(context.Context, []string) (http.RoundTripper, io.Closer, error) {
+		if joins != nil {
+			joins.Add(1)
+		}
+		return &http.Transport{}, io.NopCloser(nil), nil
+	}, discard)
+	t.Cleanup(p.Close)
+	return p
+}
+
 func TestHandler(t *testing.T) {
-	rules := []Rule{{Name: "eng", Claims: map[string][]string{"groups": {"eng"}}, Tags: []string{"tag:eng"}}}
 
 	for _, tc := range []struct {
 		name       string
@@ -79,14 +119,14 @@ func TestHandler(t *testing.T) {
 		{
 			name:       "valid token, no rule matches",
 			auth:       "Bearer x.y.z",
-			verifier:   fakeVerifier{claims: Claims{"groups": []any{"sales"}}},
+			verifier:   fakeVerifier{claims: rules.Claims{"groups": []any{"sales"}}},
 			wantStatus: http.StatusForbidden,
 			wantLog:    "no_rule",
 		},
 		{
 			name:       "node unavailable",
 			auth:       "Bearer x.y.z",
-			verifier:   fakeVerifier{claims: Claims{"groups": []any{"eng"}}},
+			verifier:   fakeVerifier{claims: rules.Claims{"groups": []any{"eng"}}},
 			poolErr:    errors.New("tag:eng not owned"),
 			wantStatus: http.StatusBadGateway,
 			wantTags:   []string{"tag:eng"},
@@ -95,16 +135,16 @@ func TestHandler(t *testing.T) {
 		{
 			name:       "mapped and proxied",
 			auth:       "bearer x.y.z", // scheme is case-insensitive
-			verifier:   fakeVerifier{claims: Claims{"groups": []any{"eng"}}},
+			verifier:   fakeVerifier{claims: rules.Claims{"groups": []any{"eng"}}},
 			wantStatus: http.StatusTeapot,
 			wantTags:   []string{"tag:eng"},
 			wantLog:    "proxied",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pool := &recordingPool{err: tc.poolErr}
+			rec := &recordingPool{err: tc.poolErr}
 			var logged bytes.Buffer
-			h := &handler{verifier: tc.verifier, rules: rules, pool: pool, log: slog.New(slog.NewJSONHandler(&logged, nil))}
+			h := &handler{verifier: tc.verifier, rules: engRules, pool: rec, via: tailnet.Proxy(&url.URL{Scheme: "http", Host: "upstream.test"}, false, discard), log: slog.New(slog.NewJSONHandler(&logged, nil))}
 
 			r := httptest.NewRequest(http.MethodGet, "/api", nil)
 			if tc.auth != "" {
@@ -137,49 +177,12 @@ func TestHandler(t *testing.T) {
 				t.Errorf("log err = %q, want the verification detail the caller does not get", line.Err)
 			}
 			switch {
-			case tc.wantTags == nil && len(pool.tags) > 0:
-				t.Errorf("pool used with %v, want no egress at all", pool.tags)
-			case tc.wantTags != nil && !reflect.DeepEqual(pool.tags, [][]string{tc.wantTags}):
-				t.Errorf("pool used with %v, want %v once", pool.tags, tc.wantTags)
+			case tc.wantTags == nil && len(rec.tags) > 0:
+				t.Errorf("pool used with %v, want no egress at all", rec.tags)
+			case tc.wantTags != nil && !reflect.DeepEqual(rec.tags, [][]string{tc.wantTags}):
+				t.Errorf("pool used with %v, want %v once", rec.tags, tc.wantTags)
 			}
 		})
-	}
-}
-
-// The upstream identifies callers by tailnet identity, so nothing the caller sends may
-// claim an identity on its behalf.
-func TestReverseProxyHeaders(t *testing.T) {
-	var got http.Header
-	var gotHost, gotPath string
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got, gotHost, gotPath = r.Header.Clone(), r.Host, r.URL.Path
-	}))
-	defer upstream.Close()
-	u, _ := url.Parse(upstream.URL)
-
-	for _, pass := range []bool{false, true} {
-		rp := newReverseProxy(u, pass, newTransport((&net.Dialer{}).DialContext), discard)
-		r := httptest.NewRequest(http.MethodGet, "http://tsoidc.local/api/v1/things", nil)
-		r.Header.Set("Authorization", "Bearer secret")
-		r.Header.Set("X-Forwarded-For", "203.0.113.7")
-		r.Header.Set("X-Forwarded-Host", "admin.internal")
-		r.Header.Set("X-Forwarded-Proto", "https")
-		r.Header.Set("Forwarded", "for=203.0.113.7")
-		r.Header.Set("X-Custom", "kept")
-		rp.ServeHTTP(httptest.NewRecorder(), r)
-
-		for _, h := range []string{"X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "Forwarded"} {
-			if v := got.Get(h); v != "" {
-				t.Errorf("passAuthorization=%v: upstream got %s: %q", pass, h, v)
-			}
-		}
-		if auth := got.Get("Authorization"); (auth != "") != pass {
-			t.Errorf("passAuthorization=%v: upstream got Authorization %q", pass, auth)
-		}
-		if got.Get("X-Custom") != "kept" || gotHost != u.Host || gotPath != "/api/v1/things" {
-			t.Errorf("passAuthorization=%v: X-Custom=%q host=%q path=%q, want other headers, the upstream host and the path kept",
-				pass, got.Get("X-Custom"), gotHost, gotPath)
-		}
 	}
 }
 
@@ -211,16 +214,11 @@ func TestEndpointRouter(t *testing.T) {
 		return u
 	}
 	var joins atomic.Int32
-	pool := newPool(time.Minute, discard, func(context.Context, []string) (http.RoundTripper, io.Closer, error) {
-		joins.Add(1)
-		return newTransport((&net.Dialer{}).DialContext), closerFunc(func() error { return nil }), nil
-	})
-	defer pool.Close()
+	nodes := newLocalPool(t, &joins)
 
-	rules := []Rule{{Name: "eng", Claims: map[string][]string{"groups": {"eng"}}, Tags: []string{"tag:eng"}}}
-	eng := fakeVerifier{claims: Claims{"groups": []any{"eng"}}}
+	eng := fakeVerifier{claims: rules.Claims{"groups": []any{"eng"}}}
 	endpoint := func(host string, v tokenVerifier, up *url.URL) http.Handler {
-		return &handler{host: host, verifier: v, rules: rules, pool: pool, via: Endpoint{upstreamURL: up}.proxy(discard), log: discard}
+		return &handler{host: host, verifier: v, rules: engRules, pool: nodes, via: tailnet.Proxy(up, false, discard), log: discard}
 	}
 	router := endpointRouter{
 		"a.example.com": endpoint("a.example.com", eng, upstream("a")),
@@ -257,17 +255,17 @@ func TestEndpointRouter(t *testing.T) {
 // the main listener do not answer on its: a firewall in front of one port then decides
 // who reaches that endpoint, whatever Host the caller sends.
 func TestEndpointOnItsOwnListener(t *testing.T) {
-	cfg := defaultConfig()
+	cfg := config.Default()
 	cfg.Listen = ":8080"
 	cfg.AuthKey = oauthSecret
 	for _, ep := range []struct{ host, listen string }{{"api.example.com", ""}, {"mcp.example.com", ":8081"}} {
-		cfg.Endpoints = append(cfg.Endpoints, Endpoint{
+		cfg.Endpoints = append(cfg.Endpoints, config.Endpoint{
 			Host: ep.host, Listen: ep.listen, Upstream: "http://up.ts.net",
-			Issuers: []IssuerConfig{{Issuer: "https://idp.example.com", Audiences: []string{ep.host}}},
-			Rules:   []Rule{{Name: "eng", Claims: map[string][]string{"groups": {"eng"}}, Tags: []string{"tag:eng"}}},
+			Issuers: []config.Issuer{{Issuer: "https://idp.example.com", Audiences: []string{ep.host}}},
+			Rules:   []rules.Rule{{Name: "eng", Claims: map[string][]string{"groups": {"eng"}}, Tags: []string{"tag:eng"}}},
 		})
 	}
-	if err := cfg.validate(); err != nil {
+	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}
 	var none error
@@ -372,15 +370,11 @@ func TestStreamsAreNotBuffered(t *testing.T) {
 	defer upstream.Close()
 	up, _ := url.Parse(upstream.URL)
 
-	pool := newPool(time.Minute, discard, func(context.Context, []string) (http.RoundTripper, io.Closer, error) {
-		return newTransport((&net.Dialer{}).DialContext), closerFunc(func() error { return nil }), nil
-	})
-	defer pool.Close()
 	front := httptest.NewServer(&handler{
-		verifier: fakeVerifier{claims: Claims{"groups": []any{"eng"}}},
-		rules:    []Rule{{Name: "eng", Claims: map[string][]string{"groups": {"eng"}}, Tags: []string{"tag:eng"}}},
-		pool:     pool,
-		via:      Endpoint{upstreamURL: up}.proxy(discard),
+		verifier: fakeVerifier{claims: rules.Claims{"groups": []any{"eng"}}},
+		rules:    engRules,
+		pool:     newLocalPool(t, nil),
+		via:      tailnet.Proxy(up, false, discard),
 		log:      discard,
 	})
 	defer front.Close()

@@ -1,4 +1,6 @@
-package main
+// Package pool keeps one tailnet node per tag set: bring-up on first use, in-flight
+// counting, and closing nodes once idle.
+package pool
 
 import (
 	"context"
@@ -8,19 +10,17 @@ import (
 	"net/http"
 	"sync"
 	"time"
+
+	"github.com/ludov04/tsoidc/internal/rules"
 )
 
 var errPoolClosed = errors.New("pool closed")
 
-// Pool holds one node per tag set, created on first use and closed when idle.
-//
-// One node per tag set is the whole trick: the tag set IS the identity the upstream
-// sees, so two callers that map to the same tags are indistinguishable there (and may
-// share a node), while two callers that map to different tags must not share one.
+// Pool holds one node per tag set: callers with different tags never share a node.
 type Pool struct {
 	log         *slog.Logger
 	idleTimeout time.Duration
-	join        joinFunc
+	join        JoinFunc
 	done        chan struct{} // closed by Close; stops the reaper
 
 	mu      sync.Mutex
@@ -29,13 +29,11 @@ type Pool struct {
 	closed  bool
 }
 
-// joinFunc brings up a node wearing tags, returning its transport and what shuts it
-// down. joinTailnet is the real one; tests substitute a fake.
-type joinFunc func(ctx context.Context, tags []string) (http.RoundTripper, io.Closer, error)
+// JoinFunc brings up a node wearing tags, returning its transport and what shuts it
+// down. tailnet.Join is the real one; tests substitute a fake.
+type JoinFunc func(ctx context.Context, tags []string) (http.RoundTripper, io.Closer, error)
 
 type node struct {
-	tags  []string
-	prev  chan struct{} // closed once the previous node for these tags has shut down; nil if none
 	ready chan struct{} // closed once transport and closer, or err, are set
 
 	transport http.RoundTripper
@@ -47,13 +45,14 @@ type node struct {
 	lastUsed time.Time
 }
 
-func NewPool(cfg Config, log *slog.Logger) *Pool {
-	p := newPool(cfg.IdleTimeout, log, joinTailnet(cfg, log))
+// New returns a pool that joins nodes with join and closes them once idle for idleTimeout.
+func New(idleTimeout time.Duration, join JoinFunc, log *slog.Logger) *Pool {
+	p := newPool(idleTimeout, join, log)
 	go p.reap()
 	return p
 }
 
-func newPool(idleTimeout time.Duration, log *slog.Logger, join joinFunc) *Pool {
+func newPool(idleTimeout time.Duration, join JoinFunc, log *slog.Logger) *Pool {
 	return &Pool{
 		log:         log,
 		idleTimeout: idleTimeout,
@@ -64,11 +63,10 @@ func newPool(idleTimeout time.Duration, log *slog.Logger, join joinFunc) *Pool {
 	}
 }
 
-// Serve proxies r from the node wearing tags, through the handler via builds on that
-// node's transport, bringing the node up on first use. Concurrent callers for the same
-// tags wait on one bring-up rather than racing to register duplicate nodes. An error
-// means nothing has been written to w.
-func (p *Pool) Serve(w http.ResponseWriter, r *http.Request, tags []string, via func(http.RoundTripper) http.Handler) error {
+// Serve calls use with the transport of the node wearing tags, bringing the node up on
+// first use. Concurrent callers for the same tags wait on one bring-up rather than
+// racing to register duplicate nodes. An error means use was not called.
+func (p *Pool) Serve(ctx context.Context, tags []string, use func(http.RoundTripper)) error {
 	n, err := p.acquire(tags)
 	if err != nil {
 		return err
@@ -77,13 +75,13 @@ func (p *Pool) Serve(w http.ResponseWriter, r *http.Request, tags []string, via 
 
 	select {
 	case <-n.ready:
-	case <-r.Context().Done():
-		return r.Context().Err()
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 	if n.err != nil {
 		return n.err
 	}
-	via(n.transport).ServeHTTP(w, r)
+	use(n.transport)
 	return nil
 }
 
@@ -91,7 +89,7 @@ func (p *Pool) Serve(w http.ResponseWriter, r *http.Request, tags []string, via 
 // flight. Doing both under the lock the reaper takes means a node cannot be reaped
 // between being found and being used.
 func (p *Pool) acquire(tags []string) (*node, error) {
-	key := tagKey(tags)
+	key := rules.TagKey(tags)
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -100,9 +98,9 @@ func (p *Pool) acquire(tags []string) (*node, error) {
 	}
 	n, ok := p.nodes[key]
 	if !ok {
-		n = &node{tags: tags, prev: p.closing[key], ready: make(chan struct{})}
+		n = &node{ready: make(chan struct{})}
 		p.nodes[key] = n
-		go p.bringUp(n, key)
+		go p.bringUp(n, key, tags, p.closing[key])
 	}
 	n.inFlight++
 	return n, nil
@@ -119,18 +117,18 @@ func (p *Pool) release(n *node) {
 
 // bringUp joins as a node wearing exactly these tags. On failure the node is dropped
 // from the pool, so the next request retries rather than inheriting the error.
-func (p *Pool) bringUp(n *node, key string) {
+//
+// prev, if not nil, is closed once the previous node for these tags has shut down. That
+// node has the same hostname and state dir, so this one must not start before then.
+func (p *Pool) bringUp(n *node, key string, tags []string, prev <-chan struct{}) {
 	defer close(n.ready)
-
-	// A node for the same tags has the same hostname and state dir, so it must not start
-	// while the previous one is still shutting down.
-	if n.prev != nil {
-		<-n.prev
+	if prev != nil {
+		<-prev
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	transport, closer, err := p.join(ctx, n.tags)
+	transport, closer, err := p.join(ctx, tags)
 	if err != nil {
 		n.err = err
 		p.drop(key, n)
@@ -205,12 +203,14 @@ func (p *Pool) shutdown(key string, n *node, closed chan struct{}) {
 	close(closed)
 }
 
+// Nodes is how many nodes are up or coming up.
 func (p *Pool) Nodes() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return len(p.nodes)
 }
 
+// Close closes every node and refuses new requests. It is safe to call twice.
 func (p *Pool) Close() {
 	p.mu.Lock()
 	if p.closed {

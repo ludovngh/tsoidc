@@ -1,4 +1,4 @@
-package main
+package pool
 
 import (
 	"context"
@@ -7,12 +7,14 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/ludov04/tsoidc/internal/rules"
 )
 
 // fakeNodes stands in for the tailnet: each "node" answers with its tag set, and
@@ -38,7 +40,7 @@ func (f *fakeNodes) join(_ context.Context, tags []string) (http.RoundTripper, i
 			f.serving <- struct{}{}
 			<-f.unblock
 		}
-		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(tagKey(tags)))}, nil
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(rules.TagKey(tags)))}, nil
 	})
 	return rt, closerFunc(func() error {
 		if f.closeGate != nil {
@@ -49,6 +51,8 @@ func (f *fakeNodes) join(_ context.Context, tags []string) (http.RoundTripper, i
 	}), nil
 }
 
+var discard = slog.New(slog.DiscardHandler)
+
 type closerFunc func() error
 
 func (c closerFunc) Close() error { return c() }
@@ -57,20 +61,24 @@ type roundTripperFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-// viaTestUpstream proxies through a node's transport the way an endpoint does.
-func viaTestUpstream(t http.RoundTripper) http.Handler {
-	return newReverseProxy(&url.URL{Scheme: "http", Host: "upstream.test"}, false, t, discard)
-}
-
 func newTestPool(f *fakeNodes) *Pool {
-	return newPool(time.Minute, slog.New(slog.NewTextHandler(io.Discard, nil)), f.join)
+	return newPool(time.Minute, f.join, discard)
 }
 
-func serve(t *testing.T, p *Pool, tags ...string) (string, error) {
+// serve sends one request through the node for tags and returns the body it answered.
+func serve(t *testing.T, p *Pool, tags ...string) (body string, err error) {
 	t.Helper()
-	w := httptest.NewRecorder()
-	err := p.Serve(w, httptest.NewRequest(http.MethodGet, "/", nil), tags, viaTestUpstream)
-	return w.Body.String(), err
+	err = p.Serve(context.Background(), tags, func(rt http.RoundTripper) {
+		res, rerr := rt.RoundTrip(httptest.NewRequest(http.MethodGet, "http://upstream.test/", nil))
+		if rerr != nil {
+			err = rerr
+			return
+		}
+		defer res.Body.Close()
+		b, _ := io.ReadAll(res.Body)
+		body = string(b)
+	})
+	return body, err
 }
 
 // eventually polls cond, for state that changes in a goroutine the test does not own.
@@ -176,31 +184,32 @@ func TestPoolKeepsARecentlyUsedNode(t *testing.T) {
 // A replacement node has the same hostname and state dir as the one it replaces, so it
 // must not join until that one has finished shutting down.
 func TestPoolWaitsForTheReapedNodeBeforeRejoining(t *testing.T) {
-	f := &fakeNodes{closeGate: make(chan struct{})}
-	p := newTestPool(f)
-	defer p.Close()
-	var once sync.Once
-	releaseClose := func() { once.Do(func() { close(f.closeGate) }) }
-	defer releaseClose() // runs before p.Close, which would otherwise block on the gate
+	synctest.Test(t, func(t *testing.T) {
+		f := &fakeNodes{closeGate: make(chan struct{})}
+		p := newTestPool(f)
+		defer p.Close()
+		releaseClose := sync.OnceFunc(func() { close(f.closeGate) })
+		defer releaseClose() // runs before p.Close, which would otherwise block on the gate
 
-	serve(t, p, "tag:a")
-	p.reapIdle(time.Now().Add(time.Hour)) // the old node starts closing, and blocks there
+		serve(t, p, "tag:a")
+		p.reapIdle(time.Now().Add(time.Hour)) // the old node starts closing, and blocks there
 
-	done := make(chan error)
-	go func() { _, err := serve(t, p, "tag:a"); done <- err }()
+		done := make(chan error, 1)
+		go func() { _, err := serve(t, p, "tag:a"); done <- err }()
 
-	time.Sleep(50 * time.Millisecond)
-	if got := f.joins.Load(); got != 1 {
-		t.Fatalf("replacement joined while the old node was still closing")
-	}
+		synctest.Wait() // the replacement is now blocked on something
+		if got := f.joins.Load(); got != 1 {
+			t.Fatalf("replacement joined while the old node was still closing")
+		}
 
-	releaseClose()
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-	if got := f.joins.Load(); got != 2 {
-		t.Fatalf("joined %d times, want 2", got)
-	}
+		releaseClose()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if got := f.joins.Load(); got != 2 {
+			t.Fatalf("joined %d times, want 2", got)
+		}
+	})
 }
 
 func TestPoolClose(t *testing.T) {
@@ -222,17 +231,15 @@ func TestPoolClose(t *testing.T) {
 
 func TestPoolCallerGivesUpWaitingForBringUp(t *testing.T) {
 	gate := make(chan struct{})
-	p := newPool(time.Minute, slog.New(slog.NewTextHandler(io.Discard, nil)),
-		func(ctx context.Context, tags []string) (http.RoundTripper, io.Closer, error) {
-			<-gate
-			return nil, nil, errors.New("never mind")
-		})
+	p := newPool(time.Minute, func(context.Context, []string) (http.RoundTripper, io.Closer, error) {
+		<-gate
+		return nil, nil, errors.New("never mind")
+	}, discard)
 	defer func() { close(gate); p.Close() }()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	r := httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx)
-	if err := p.Serve(httptest.NewRecorder(), r, []string{"tag:a"}, viaTestUpstream); !errors.Is(err, context.Canceled) {
+	if err := p.Serve(ctx, []string{"tag:a"}, func(http.RoundTripper) { t.Error("used a node that never came up") }); !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
 }

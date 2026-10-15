@@ -1,10 +1,16 @@
-package main
+// Package config turns a YAML file and the environment into a validated Config, and
+// fails closed on anything it does not understand.
+package config
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/url"
 	"os"
@@ -15,6 +21,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/ludov04/tsoidc/internal/rules"
 )
 
 // Config is the whole of tsoidc's configuration. Every field of a single endpoint can be
@@ -58,16 +66,14 @@ type Endpoint struct {
 	// blast radius grows.
 	PassAuthorization bool `yaml:"passAuthorization"`
 
-	Issuers []IssuerConfig `yaml:"issuers"`
-	Rules   []Rule         `yaml:"rules"`
-
-	upstreamURL *url.URL
+	Issuers []Issuer     `yaml:"issuers"`
+	Rules   []rules.Rule `yaml:"rules"`
 }
 
-// IssuerConfig is one accepted OIDC issuer. Audiences is REQUIRED: a token with no
+// Issuer is one accepted OIDC issuer. Audiences is REQUIRED: a token with no
 // audience binding is replayable against any service that trusts the issuer, so an
 // issuer with no audiences configured is a configuration error, not a wide-open default.
-type IssuerConfig struct {
+type Issuer struct {
 	Issuer    string   `yaml:"issuer"`
 	Audiences []string `yaml:"audiences"`
 }
@@ -120,7 +126,8 @@ func customerPins(iss string) ([]string, bool) {
 	return nil, false
 }
 
-func defaultConfig() Config {
+// Default is the config before any file or flag is applied.
+func Default() Config {
 	return Config{
 		Endpoint:       Endpoint{Listen: "localhost:8080"},
 		StateDir:       defaultStateDir(),
@@ -137,10 +144,10 @@ func defaultStateDir() string {
 	return filepath.Join(dir, "tsoidc")
 }
 
-// loadFile decodes a config file over cfg, so keys the file leaves out keep their
+// LoadFile decodes a config file over cfg, so keys the file leaves out keep their
 // current values. Unknown keys are an error: a typo in a security config should not be
 // silently ignored.
-func loadFile(path string, cfg *Config) error {
+func LoadFile(path string, cfg *Config) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -155,8 +162,8 @@ func loadFile(path string, cfg *Config) error {
 	return nil
 }
 
-// authKeyFromEnv returns the Tailscale credential, under the names tsnet itself reads.
-func authKeyFromEnv(getenv func(string) string) string {
+// AuthKeyFromEnv returns the Tailscale credential, under the names tsnet itself reads.
+func AuthKeyFromEnv(getenv func(string) string) string {
 	return cmp.Or(getenv("TS_AUTHKEY"), getenv("TS_AUTH_KEY"), getenv("TS_CLIENT_SECRET"))
 }
 
@@ -164,35 +171,23 @@ func isOAuthSecret(key string) bool {
 	return strings.HasPrefix(key, "tskey-client-")
 }
 
-// withPreauthorized makes the keys tsnet mints from an OAuth secret pre-authorized.
-// tsnet defaults them to ephemeral (what we want) but not pre-authorized, and a node
-// waiting on manual approval in a tailnet with device approval on looks like a hang.
-// An explicit `preauthorized=` on the secret is left alone.
-func withPreauthorized(key string) string {
-	if !isOAuthSecret(key) || strings.Contains(key, "preauthorized=") {
-		return key
-	}
-	if strings.Contains(key, "?") {
-		return key + "&preauthorized=true"
-	}
-	return key + "?preauthorized=true"
-}
-
-func (c *Config) validate() error {
-	if err := c.validateEndpoints(); err != nil {
+// Validate checks the whole config, the Tailscale credential included.
+func (c *Config) Validate() error {
+	if err := c.ValidateEndpoints(); err != nil {
 		return err
 	}
 	if c.AuthKey == "" {
 		return fmt.Errorf("no Tailscale credential: set TS_AUTHKEY to an OAuth client secret (tskey-client-…) or a tagged auth key")
 	}
-	if n := len(distinctTagSets(c.endpoints())); n > 1 && !isOAuthSecret(c.AuthKey) {
+	if n := len(distinctTagSets(c.ServedEndpoints())); n > 1 && !isOAuthSecret(c.AuthKey) {
 		return fmt.Errorf("a plain auth key carries fixed tags, so it cannot serve %d distinct tag sets — use an OAuth client secret", n)
 	}
 	return nil
 }
 
-// validateEndpoints checks everything but the credential.
-func (c *Config) validateEndpoints() error {
+// ValidateEndpoints checks everything but the credential, so a config can be linted
+// where the secret is not available.
+func (c *Config) ValidateEndpoints() error {
 	if c.Host != "" {
 		return errors.New("host only applies to an entry under endpoints")
 	}
@@ -227,26 +222,36 @@ func (c *Config) validateEndpoints() error {
 
 var validHost = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$`)
 
-// listeners groups the endpoints by the address that serves them. The process's own
+// Listeners groups the endpoints by the address that serves them. The process's own
 // listener is always there, if only for the health check.
-func (c *Config) listeners() map[string][]Endpoint {
+func (c *Config) Listeners() map[string][]Endpoint {
 	out := map[string][]Endpoint{c.Listen: nil}
-	for _, ep := range c.endpoints() {
+	for _, ep := range c.ServedEndpoints() {
 		addr := cmp.Or(ep.Listen, c.Listen)
 		out[addr] = append(out[addr], ep)
 	}
 	return out
 }
 
-// endpoints is every endpoint this process serves.
-func (c *Config) endpoints() []Endpoint {
+// ServedEndpoints is every endpoint this process serves.
+func (c *Config) ServedEndpoints() []Endpoint {
 	if len(c.Endpoints) > 0 {
 		return c.Endpoints
 	}
 	return []Endpoint{c.Endpoint}
 }
 
-func (ep *Endpoint) validate() error {
+// ListenAddrs is every address served, sorted.
+func (c *Config) ListenAddrs() []string { return slices.Sorted(maps.Keys(c.Listeners())) }
+
+// Version is a short hash of the endpoints, the part of the config a reload changes.
+func (c *Config) Version() string {
+	b, _ := json.Marshal(c.ServedEndpoints())
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:6])
+}
+
+func (ep Endpoint) validate() error {
 	if ep.Upstream == "" {
 		return fmt.Errorf("upstream is required")
 	}
@@ -254,7 +259,6 @@ func (ep *Endpoint) validate() error {
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return fmt.Errorf("upstream %q is not an absolute URL", ep.Upstream)
 	}
-	ep.upstreamURL = u
 
 	if len(ep.Issuers) == 0 {
 		return fmt.Errorf("at least one issuer is required")
@@ -275,10 +279,7 @@ func (ep *Endpoint) validate() error {
 		return fmt.Errorf("at least one rule is required (no rules = nothing is reachable)")
 	}
 	for i, r := range ep.Rules {
-		if err := r.validate(); err != nil {
-			return fmt.Errorf("rules[%d] (%s): %w", i, r.Name, err)
-		}
-		if err := r.pinsSharedIssuers(ep.Issuers); err != nil {
+		if err := cmp.Or(r.Validate(), pinsSharedIssuers(r, ep.Issuers)); err != nil {
 			return fmt.Errorf("rules[%d] (%s): %w", i, r.Name, err)
 		}
 	}
@@ -287,11 +288,11 @@ func (ep *Endpoint) validate() error {
 
 // pinsSharedIssuers fails a rule that could match a shared issuer's tokens without
 // pinning one of the claims that name that issuer's customer to exact values.
-func (r Rule) pinsSharedIssuers(issuers []IssuerConfig) error {
+func pinsSharedIssuers(r rules.Rule, issuers []Issuer) error {
 	for _, is := range issuers {
 		iss := strings.TrimSuffix(is.Issuer, "/")
 		pins, shared := customerPins(iss)
-		if !shared || !r.canMatchIssuer(iss) || slices.ContainsFunc(pins, r.pinsExactly) {
+		if !shared || !r.CanMatchIssuer(iss) || slices.ContainsFunc(pins, r.PinsExactly) {
 			continue
 		}
 		return fmt.Errorf("matches tokens from %s, which signs for all of its users or names them by a reusable slug: "+
@@ -301,25 +302,11 @@ func (r Rule) pinsSharedIssuers(issuers []IssuerConfig) error {
 	return nil
 }
 
-func (r Rule) canMatchIssuer(iss string) bool {
-	allowed, constrained := r.values("iss")
-	return !constrained || matchOne(iss, allowed) || matchOne(iss+"/", allowed)
-}
-
-// pinsExactly is single-segment only, via Rule.values. A nested path ending in
-// "repository" is not GitHub's customer pin: it names a member of some other object the
-// issuer may not control, and accepting it would let a rule claim to be pinned while
-// matching every GitHub repository.
-func (r Rule) pinsExactly(claim string) bool {
-	vals, ok := r.values(claim)
-	return ok && len(vals) > 0 && !slices.ContainsFunc(vals, func(v string) bool { return strings.HasSuffix(v, "*") })
-}
-
 func distinctTagSets(endpoints []Endpoint) map[string]bool {
 	out := map[string]bool{}
 	for _, ep := range endpoints {
 		for _, r := range ep.Rules {
-			out[tagKey(r.Tags)] = true
+			out[rules.TagKey(r.Tags)] = true
 		}
 	}
 	return out

@@ -27,7 +27,7 @@ owns and grants those tags:
 **2. Run it.**
 
 ```sh
-go install github.com/ludov04/tsoidc@latest
+go install github.com/ludov04/tsoidc/cmd/tsoidc@latest
 
 export TS_AUTHKEY=tskey-client-...     # the OAuth client secret
 tsoidc --upstream http://grafana.your-tailnet.ts.net \
@@ -66,7 +66,7 @@ A rule says *which tokens* borrow *which tags*. On the command line you get one 
   [Shared issuers](#shared-issuers).
 
 For several rules or issuers, use a file — same keys as the flags, and flags override it.
-See [`tsoidc.example.yaml`](tsoidc.example.yaml):
+See [`examples/tsoidc.example.yaml`](examples/tsoidc.example.yaml):
 
 ```yaml
 upstream: http://internal-api.your-tailnet.ts.net
@@ -508,13 +508,13 @@ check**. Nothing downstream of registration depends on it.
   already have a token cannot get one from it — see [Web agents and
   MCP](#web-agents-and-mcp).
 
-Why it is shaped this way, and the security model: [ARCHITECTURE.md](ARCHITECTURE.md).
+Why it is shaped this way, and the security model: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Development
 
 ```sh
 go test -race ./...
-go build .
+go build ./cmd/tsoidc
 ```
 
 One test needs a real tailnet and is skipped without it: set `TS_TEST_AUTHKEY` to an
