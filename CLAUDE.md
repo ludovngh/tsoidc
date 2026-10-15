@@ -24,7 +24,7 @@ documented on its own:
   file, the environment and signals. No hosted-only flags, endpoints or code paths.
 - One command with a handful of flags still gets someone from zero to a working bridge.
   A new feature is optional, has a safe default, and must not lengthen the quick start.
-- A feature is not done until `README.md` explains it to someone who has never heard of
+- A feature is not done until `README.md`, or the `docs/` page it links, explains it to someone who has never heard of
   the hosted version.
 
 ## Commands
@@ -86,7 +86,7 @@ tests pass.
   what the code does.
 - Tests are table-driven and need no network. Security decisions get a test for the
   deny path, not just the allow path.
-- User-visible behaviour changes update `README.md`, and `examples/tsoidc.example.yaml` if the
+- User-visible behaviour changes update `README.md` or its `docs/` page, and `examples/tsoidc.example.yaml` if the
   config schema changes (`TestExampleConfigIsValid` enforces the latter).
 
 ## Reviewing a PR

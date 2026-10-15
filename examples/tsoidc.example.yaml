@@ -19,7 +19,7 @@ issuers:
 # rule for a GitHub Enterprise Cloud enterprise issuer. The same goes
 # for the other shared issuers: GitLab.com, Google, Buildkite, Terraform Cloud,
 # Anthropic (pin tenant), Cursor, Devin, Deno Deploy, Modal, E2B, Vercel (both issuer
-# modes) and Fly.io. README.md "Shared issuers" lists the claim to pin for each.
+# modes) and Fly.io. docs/shared-issuers.md lists the claim to pin for each.
 rules:
   - name: engineering
     claims:
