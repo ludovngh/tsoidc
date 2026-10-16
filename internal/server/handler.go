@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ludov04/tsoidc/internal/rules"
+	"github.com/ludovngh/tsoidc/internal/rules"
 )
 
 // tokenVerifier and egressPool are what the request path needs from *Verifier and

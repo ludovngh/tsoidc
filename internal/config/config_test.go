@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ludov04/tsoidc/internal/rules"
+	"github.com/ludovngh/tsoidc/internal/rules"
 )
 
 // A nested path is not a shared-issuer pin. Matching on a path's last segment would let a

@@ -20,8 +20,8 @@ import (
 
 	"tailscale.com/tsnet"
 
-	"github.com/ludov04/tsoidc/internal/config"
-	"github.com/ludov04/tsoidc/internal/rules"
+	"github.com/ludovngh/tsoidc/internal/config"
+	"github.com/ludovngh/tsoidc/internal/rules"
 )
 
 // Join returns the pool.JoinFunc that brings nodes up with tsnet. A failure here is

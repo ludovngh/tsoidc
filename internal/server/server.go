@@ -18,10 +18,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/ludov04/tsoidc/internal/auth"
-	"github.com/ludov04/tsoidc/internal/config"
-	"github.com/ludov04/tsoidc/internal/pool"
-	"github.com/ludov04/tsoidc/internal/tailnet"
+	"github.com/ludovngh/tsoidc/internal/auth"
+	"github.com/ludovngh/tsoidc/internal/config"
+	"github.com/ludovngh/tsoidc/internal/pool"
+	"github.com/ludovngh/tsoidc/internal/tailnet"
 )
 
 // healthPath is under a prefix no sane upstream uses, so the health check never shadows

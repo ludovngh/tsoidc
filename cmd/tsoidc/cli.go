@@ -7,8 +7,8 @@ import (
 	"io"
 	"strings"
 
-	"github.com/ludov04/tsoidc/internal/config"
-	"github.com/ludov04/tsoidc/internal/rules"
+	"github.com/ludovngh/tsoidc/internal/config"
+	"github.com/ludovngh/tsoidc/internal/rules"
 )
 
 const usageHeader = `tsoidc — an OIDC bearer token in, a tailnet identity out.

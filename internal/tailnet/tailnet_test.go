@@ -16,8 +16,8 @@ import (
 
 	"tailscale.com/tsnet"
 
-	"github.com/ludov04/tsoidc/internal/config"
-	"github.com/ludov04/tsoidc/internal/rules"
+	"github.com/ludovngh/tsoidc/internal/config"
+	"github.com/ludovngh/tsoidc/internal/rules"
 )
 
 var discard = slog.New(slog.DiscardHandler)
